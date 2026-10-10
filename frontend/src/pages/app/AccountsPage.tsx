@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { accountsApi } from '../../api/accounts'
 import { domainsApi } from '../../api/domains'
 import type { AdminAccount, CreateAccountRequest, Domain } from '../../api/types'
@@ -20,16 +20,15 @@ export default function AccountsPage() {
   const accounts = useRemoteData(`admin-accounts-${search}`, loadAccounts)
   const domains = useRemoteData('admin-accounts-domains', loadDomains)
 
-  async function runAction(action: () => Promise<unknown>, message: string) {
+  async function runAction(action: () => Promise<unknown>, message: string): Promise<boolean> {
     setBusy(true); setNotice(null)
-    try { await action(); setNotice({ text: message }); accounts.reload() }
-    catch (cause) { setNotice({ text: cause instanceof Error ? cause.message : 'The account action could not be completed.', error: true }) }
+    try { await action(); setNotice({ text: message }); accounts.reload(); return true }
+    catch (cause) { setNotice({ text: cause instanceof Error ? cause.message : 'The account action could not be completed.', error: true }); return false }
     finally { setBusy(false) }
   }
 
   async function create(request: CreateAccountRequest) {
-    await runAction(() => accountsApi.create(request), 'Account created. A password setup link was sent to the verified account email.')
-    setCreateOpen(false)
+    if (await runAction(() => accountsApi.create(request), 'Account created. A password setup link was sent to the verified account email.')) setCreateOpen(false)
   }
 
   return <div className="app-page">
@@ -77,7 +76,7 @@ function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCreate }: 
   </section>
 }
 
-function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<void> }) {
+function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(account.name)
   const [email, setEmail] = useState(account.email)
@@ -88,11 +87,14 @@ function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { accou
   const domainNames = useMemo(() => account.domainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.domainIds, domains])
   const isStudentOnly = account.roles.length === 1 && account.roles[0] === 'STUDENT'
 
+  useEffect(() => { setRoles(account.roles) }, [account.roles])
+
+  const rolesUnchanged = [...roles].sort().join('|') === [...account.roles].sort().join('|')
+
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(null)
     try {
-      await onAction(() => accountsApi.update(account.id, { name: name.trim(), email: email.trim(), program }), 'Account details updated.')
-      setEditing(false)
+      if (await onAction(() => accountsApi.update(account.id, { name: name.trim(), email: email.trim(), program }), 'Account details updated.')) setEditing(false)
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Account details could not be saved.') }
   }
 
@@ -112,7 +114,7 @@ function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { accou
       <div className="app-field"><label htmlFor={`edit-program-${account.id}`}>Program</label><select id={`edit-program-${account.id}`} value={program} onChange={(event) => setProgram(event.target.value)}><option value="TECHNICAL">Technical</option><option value="FOUNDATION">Foundation</option></select></div>
       <div className="app-form-actions"><AppButton type="submit" disabled={busy}>Save details</AppButton><AppButton type="button" variant="secondary" onClick={() => setEditing(false)}>Cancel</AppButton></div>
     </form>}
-    {isSuperAdmin && <div className="account-role-options account-role-edit">{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => setRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} />{role.replaceAll('_', ' ')}</label>)}<AppButton variant="secondary" disabled={busy || roles.join() === account.roles.join()} onClick={() => void saveRoles()}>Save roles</AppButton></div>}
+    {isSuperAdmin && <div className="account-role-options account-role-edit">{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => setRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} />{role.replaceAll('_', ' ')}</label>)}<AppButton variant="secondary" disabled={busy || rolesUnchanged} onClick={() => void saveRoles()}>Save roles</AppButton></div>}
     {isSuperAdmin && <div className="app-inline-form"><label htmlFor={`domain-${account.id}`}>Domain lead assignment</label><select id={`domain-${account.id}`} value={domainId} onChange={(event) => setDomainId(event.target.value)}><option value="">Choose domain</option>{domains.map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}</select><AppButton variant="secondary" disabled={busy || !domainId} onClick={() => void onAction(() => accountsApi.assignDomain(account.id, Number(domainId)), 'Domain lead assignment saved.')}>Assign</AppButton>{account.domainIds.map((id) => <AppButton key={id} variant="secondary" disabled={busy} onClick={() => { const label = domains.find((domain) => domain.id === id)?.name || `domain ${id}`; if (window.confirm(`Remove ${account.name} from ${label} lead duties?`)) void onAction(() => accountsApi.removeDomain(account.id, id), 'Domain lead assignment removed.') }}>Remove {domains.find((domain) => domain.id === id)?.name || id}</AppButton>)}</div>}
     {error && <p className="app-notice error" role="alert">{error}</p>}
     <div className="app-form-actions account-actions">

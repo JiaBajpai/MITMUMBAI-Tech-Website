@@ -69,17 +69,24 @@ The public Actuator health path is `/actuator/health`. In production, component 
 
 Set `CORS_ALLOWED_ORIGINS` to the frontend's deployed origin exactly, including `https://` and without a path, for example `https://<frontend-host>`. For multiple approved frontends, use a comma-separated list. The API allows credentialed CORS only for these exact origins, and the browser-origin guard also checks cookie-based login, refresh, and logout requests.
 
-The refresh token is an HttpOnly cookie scoped to `/api/v1/auth`; production sets Secure by default. The default `SameSite=Lax` works for same-site deployments. If the frontend and API are on different sites (for example, unrelated custom domains), set `REFRESH_COOKIE_SAME_SITE=None` and keep `REFRESH_COOKIE_SECURE=true`; the browser client must use credentials. HTTPS terminates at Render's proxy, and Spring's forwarded-header strategy is enabled for the forwarded request scheme/host.
+The refresh token is an HttpOnly cookie scoped to `/api/v1/auth`; production sets Secure by default. The default `SameSite=Lax` works for same-site deployments. The current production hosts (`mit-tech-kernel.vercel.app` and `mit-tech-kernel-backend.onrender.com`) are cross-site, so review/set `REFRESH_COOKIE_SAME_SITE=None` and keep `REFRESH_COOKIE_SECURE=true`; the browser client already uses credentials. The authentication endpoints also require an exact allowlisted `Origin`. HTTPS terminates at Render's proxy, and Spring's forwarded-header strategy is enabled for the forwarded request scheme/host.
+
+For the current deployment, review these non-secret values in their respective dashboards:
+
+- Render: `SPRING_PROFILES_ACTIVE=prod`, `CORS_ALLOWED_ORIGINS=https://mit-tech-kernel.vercel.app`, `REFRESH_COOKIE_SECURE=true`, `REFRESH_COOKIE_SAME_SITE=None`, `GITHUB_REDIRECT_URI=https://mit-tech-kernel-backend.onrender.com/api/v1/github/oauth/callback`.
+- Vercel: `VITE_API_BASE_URL=https://mit-tech-kernel-backend.onrender.com/api/v1` (available at build time).
+
+Never set backend secrets under a `VITE_*` name. The frontend falls back to localhost when `VITE_API_BASE_URL` is absent, so a successful Vercel build alone does not confirm that production points to Render.
 
 ## GitHub OAuth callback
 
 Register this exact callback URL in the GitHub OAuth App and set the same string as `GITHUB_REDIRECT_URI`:
 
 ```text
-https://<render-backend-host>/api/v1/github/oauth/callback
+https://mit-tech-kernel-backend.onrender.com/api/v1/github/oauth/callback
 ```
 
-Replace `<render-backend-host>` with the deployed backend's actual Render hostname or configured custom domain. The OAuth App callback, `GITHUB_REDIRECT_URI`, and the public backend host must agree exactly. Do not put the client secret or token encryption key in the frontend.
+The OAuth App callback, `GITHUB_REDIRECT_URI`, and the public backend host must agree exactly. Do not put the client secret or token encryption key in the frontend.
 
 ## Database and data safety
 

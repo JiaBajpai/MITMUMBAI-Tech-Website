@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 
 @Service
 public class AccountAdministrationService {
+    private static final long ACTIVE_SUPER_ADMIN_LOCK_KEY = 734921842L;
     private static final Set<String> VALID_ROLES = Set.of("SUPER_ADMIN", "CORE_MEMBER", "FACULTY", "DOMAIN_LEAD", "STUDENT");
     private final JdbcTemplate jdbc;
     private final CurrentUserService currentUserService;
@@ -250,6 +251,10 @@ public class AccountAdministrationService {
     private boolean isSuperAdmin(CurrentUser actor) { return actor.roles().contains("SUPER_ADMIN"); }
     private void requireMailDelivery() { if (!delivery.isAvailable()) throw new DeliveryUnavailableException(); }
     private void ensureNotLastActiveAdmin() {
+        // Serialize all operations that could remove an active Super Admin. Without a
+        // transaction-scoped lock two administrators could each observe the other and
+        // concurrently remove the final active assignment.
+        jdbc.queryForObject("SELECT pg_advisory_xact_lock(?)", Object.class, ACTIVE_SUPER_ADMIN_LOCK_KEY);
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM users u JOIN user_roles r ON r.user_id = u.id WHERE u.active = TRUE AND r.role = 'SUPER_ADMIN'", Integer.class);
         if (count == null || count <= 1) throw new BadRequestException("The last active Super Admin cannot be demoted or deactivated");
     }

@@ -34,6 +34,11 @@ explicit `demo` profile uses the full historical `db/migration` location and
 is only for a disposable database. Do not change V1–V10 after they have been
 applied.
 
+The `dev` profile permits only already-applied, unresolved V9/V10 entries with
+their expected descriptions and Flyway validation error type. It validates all
+other migrations before applying pending production-bundle migrations. The
+`prod` profile remains strict and does not apply this local compatibility rule.
+
 The complete historical chain is also available through the explicit `demo`
 profile for a disposable local database:
 
@@ -43,11 +48,10 @@ profile for a disposable local database:
 
 Use that profile only against a disposable local database. It can insert V9 or
 V10 if either migration is pending. Never use it on a database with genuine
-or unknown data. A database that already records V9/V10 will not validate
-against the normal dev/prod bundle because those versions are intentionally
-unresolved there. Do not baseline, repair, or delete records to silence a
-validation error. Resolve such histories through an approved compatibility
-plan; do not start the application until then.
+or unknown data. A database that records V9/V10 validates against the normal
+`dev` bundle only when those entries match the expected historical demo
+migrations. `prod` continues to reject unresolved migration history. Do not
+baseline, repair, or delete records to silence a validation error.
 
 Automatic baselining is disabled. Never baseline an existing database without
 a separately reviewed migration-history procedure.

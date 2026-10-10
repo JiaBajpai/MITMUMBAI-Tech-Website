@@ -55,6 +55,22 @@ If an administrator already exists, recover that account through its normal auth
 
 An earlier inspection reported an active Super Admin in the local development database. This task intentionally made no database connection, so that status has not been rechecked. The command itself checks current state and will refuse if a Super Admin is present.
 
+## Controlled recovery for the existing production Super Admin
+
+`SuperAdminPasswordRecoveryCommand` is a separate, explicitly invoked command. It is never run during ordinary startup and must not be used to create an account or assign a role. Before running it, an authorized operator should review this class, `SuperAdminPasswordRecoveryService`, and the audit/test changes; verify the production database identity from Render's configured JDBC URL without copying credentials; and confirm the database backup/recovery plan. The command only accepts the exact existing administrator email, an active account that already has `SUPER_ADMIN`, and a Supabase Session Pooler URL using database `postgres` and port 5432 or 6543. It disables Flyway for its invocation.
+
+Run from an interactive terminal in `backend/`, with production database variables supplied securely in the operator's environment. Set the confirmation to the exact `<host>:<port>/postgres` derived from `DATABASE_URL`; do not put credentials in the URL or command line. This procedure changes production data when executed, so this document describes it but does not execute it.
+
+```sh
+KERNEL_SUPER_ADMIN_RECOVERY=true \
+KERNEL_SUPER_ADMIN_RECOVERY_DATABASE_CONFIRMATION='<host>:<port>/postgres' \
+SPRING_PROFILES_ACTIVE=prod \
+./mvnw -Dspring-boot.run.main-class=com.mittechkernel.backend.bootstrap.SuperAdminPasswordRecoveryCommand \
+  spring-boot:run
+```
+
+The command independently enforces `prod`, requires a real terminal, rejects localhost/non-Supabase pooler targets and confirmation mismatches, and prompts twice with hidden input. Use a long, unique password (at least 12 characters); do not use the weak password previously proposed for this production administrator. Successful recovery updates the hash and `password_setup_required`, increments `auth_version`, deletes refresh and password-setup tokens, and appends `SUPER_ADMIN_PASSWORD_RECOVERY` audit metadata in one transaction. It prints no password, hash, or token. On failure, inspect operational context without enabling SQL parameter or credential logging.
+
 ## Migrations and local commands
 
 Migrations V15 through V17 add password setup state/tokens and audit storage, case-insensitive email uniqueness, and access-token invalidation after password changes. They are additive; do not edit migrations already applied to an environment. Before applying V16, check for duplicate emails ignoring case and resolve them deliberately.

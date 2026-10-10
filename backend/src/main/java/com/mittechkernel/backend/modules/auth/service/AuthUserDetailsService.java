@@ -19,7 +19,7 @@ public class AuthUserDetailsService implements UserDetailsService {
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
-        AuthUser authUser = authUserRepository.findByEmail(username)
+        AuthUser authUser = authUserRepository.findByEmailIgnoreCase(username.trim())
                 .orElseThrow(() -> new UsernameNotFoundException("User not found"));
         return new UserPrincipal(authUser.getId(), authUser.getEmail(), authUser.getPasswordHash(),
                 authUser.getRoles(), authUser.isActive());

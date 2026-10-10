@@ -118,6 +118,59 @@ class AccountAdministrationApiIntegrationTest {
     }
 
     @Test
+    void superAdminRoleAssignmentPersistsAndIsLoadedForExistingAccessToken() throws Exception {
+        String admin = token("superadmin@kernel.ac.in");
+        long studentId = jdbc.queryForObject("SELECT id FROM users WHERE email = 'student@kernel.ac.in'", Long.class);
+        String existingStudentToken = token("student@kernel.ac.in");
+
+        mockMvc.perform(put("/api/v1/admin/users/{id}/roles", studentId).header("Authorization", "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateRolesRequest(Set.of("SUPER_ADMIN", "STUDENT")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.roles", org.hamcrest.Matchers.containsInAnyOrder("SUPER_ADMIN", "STUDENT")));
+
+        assertThat(jdbc.queryForList("SELECT role FROM user_roles WHERE user_id = ? ORDER BY role", String.class, studentId))
+                .containsExactly("STUDENT", "SUPER_ADMIN");
+        entityManager.clear();
+        mockMvc.perform(get("/api/v1/test/system").header("Authorization", "Bearer " + existingStudentToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value("system-ok"));
+        String accountList = mockMvc.perform(get("/api/v1/admin/users").header("Authorization", "Bearer " + existingStudentToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        var accounts = objectMapper.readTree(accountList).path("data");
+        boolean returnedPersistedRole = false;
+        for (var account : accounts) {
+            if (account.path("id").asLong() == studentId) {
+                returnedPersistedRole = account.path("roles").toString().contains("SUPER_ADMIN");
+                break;
+            }
+        }
+        assertThat(returnedPersistedRole).isTrue();
+    }
+
+    @Test
+    void rejectsUnsupportedRolesAndProtectsLastActiveSuperAdmin() throws Exception {
+        String admin = token("superadmin@kernel.ac.in");
+        long adminId = jdbc.queryForObject("SELECT id FROM users WHERE email = 'superadmin@kernel.ac.in'", Long.class);
+
+        mockMvc.perform(put("/api/v1/admin/users/{id}/roles", adminId).header("Authorization", "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateRolesRequest(Set.of("OWNER")))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(put("/api/v1/admin/users/{id}/roles", adminId).header("Authorization", "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new UpdateRolesRequest(Set.of("STUDENT")))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(patch("/api/v1/admin/users/{id}", adminId).header("Authorization", "Bearer " + admin)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"active\":false}"))
+                .andExpect(status().isBadRequest());
+
+        assertThat(jdbc.queryForList("SELECT role FROM user_roles WHERE user_id = ?", String.class, adminId))
+                .contains("SUPER_ADMIN");
+        assertThat(jdbc.queryForObject("SELECT active FROM users WHERE id = ?", Boolean.class, adminId)).isTrue();
+    }
+
+    @Test
     void onlySuperAdminCanAssignDomainLeadAndRoleIsMaintained() throws Exception {
         String superAdmin = token("superadmin@kernel.ac.in");
         String core = token("core@kernel.ac.in");

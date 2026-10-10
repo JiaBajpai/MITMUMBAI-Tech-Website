@@ -39,7 +39,7 @@ public class AuthService {
 
     @Transactional
     public AuthSuccessResponse login(String email, String password) {
-        AuthUser user = authUserRepository.findByEmail(email)
+        AuthUser user = authUserRepository.findByEmailIgnoreCase(email.trim())
                 .orElseThrow(InvalidCredentialsException::new);
 
         if (!passwordEncoder.matches(password, user.getPasswordHash())) {

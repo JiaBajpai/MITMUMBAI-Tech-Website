@@ -61,6 +61,7 @@ class ProductionFlywayMigrationBundleTest {
                 .isEqualTo("classpath:db/migration-production");
         assertThat(source.getProperty("spring.flyway.baseline-on-migrate")).isEqualTo(false);
         assertThat(source.getProperty("spring.flyway.clean-disabled")).isEqualTo(true);
+        assertThat(source.getProperty("spring.flyway.ignore-migration-patterns")).isNull();
     }
 
     @Test
@@ -72,6 +73,8 @@ class ProductionFlywayMigrationBundleTest {
 
         assertThat(dev.getProperty("spring.flyway.locations")).isEqualTo("classpath:db/migration-production");
         assertThat(common.getProperty("spring.flyway.baseline-on-migrate")).isEqualTo(false);
+        assertThat(common.getProperty("spring.flyway.validate-on-migrate")).isEqualTo(true);
+        assertThat(dev.getProperty("spring.flyway.ignore-migration-patterns")).isNull();
         assertThat(getClass().getClassLoader().getResource("db/migration-production/V9__seed_demo_users.sql")).isNull();
         assertThat(getClass().getClassLoader().getResource("db/migration-production/V10__seed_demo_data.sql")).isNull();
     }

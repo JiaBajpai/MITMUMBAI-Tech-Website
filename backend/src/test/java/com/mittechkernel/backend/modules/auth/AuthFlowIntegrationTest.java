@@ -85,6 +85,18 @@ class AuthFlowIntegrationTest {
     }
 
     @Test
+    void loginEmailLookupIsCaseInsensitive() throws Exception {
+        LoginRequest request = new LoginRequest("STUDENT@KERNEL.AC.IN", "Kernel@123");
+
+        mockMvc.perform(post("/api/v1/auth/login")
+                        .header("Origin", "http://localhost:5173")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.user.email").value("student@kernel.ac.in"));
+    }
+
+    @Test
     void localBrowserOriginsCanPreflightAndReadLoginResponses() throws Exception {
         for (String origin : new String[] {"http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"}) {
             mockMvc.perform(options("/api/v1/auth/login")
