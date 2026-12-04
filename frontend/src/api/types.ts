@@ -24,5 +24,5 @@ export interface GitHubStatus { provider: string; connected: boolean; username: 
 export interface GitHubAuthStart { provider: string; state: string; authorizationUrl: string }
 export interface GitHubRepository { id: number | null; projectId: number | null; githubRepoId: number; ownerLogin: string; repoName: string; fullName: string; htmlUrl: string; visibility: string; linkedBy: number | null; linkedAt: string | null }
 export interface AdminAccount { id: number; email: string; name: string; program: string; active: boolean; roles: string[]; domainIds: number[]; passwordSetupRequired: boolean }
-export interface CreateAccountRequest { email: string; name: string; program: string; roles: string[]; domainIds: number[] }
+export interface CreateAccountRequest { email: string; name: string; program: string; roles: string[]; domainIds: number[]; password?: string }
 export interface GitHubContribution { id: number; sha: string; message: string; url: string; authorLogin: string; committedAt: string; kernelUserId: number | null; verified: boolean; verifiedAt: string | null }

@@ -70,28 +70,59 @@ public class AccountAdministrationService {
     @Transactional
     public AccountResponse create(CreateAccountRequest request) {
         CurrentUser actor = currentUserService.getCurrentUser();
-        requireMailDelivery();
         String email = normalizeEmail(request.email());
         if (emailExists(email)) throw new BadRequestException("An account with this email already exists");
         Set<String> roles = normalizeRoles(request.roles());
         List<Long> domainIds = request.domainIds() == null ? List.of() : request.domainIds().stream().distinct().sorted().toList();
         if (!isSuperAdmin(actor) && !roles.equals(Set.of("STUDENT"))) throw new ForbiddenException("Core Members may create student accounts only");
+        if (!isSuperAdmin(actor) && request.password() != null) throw new ForbiddenException("Only Super Admins may set an initial password");
         if (roles.contains("DOMAIN_LEAD") != !domainIds.isEmpty()) throw new BadRequestException("Domain Lead accounts must have at least one domain assignment");
         validateDomains(domainIds);
+        String program = normalizeProgram(request.program());
 
-        String randomPassword = HexFormat.of().formatHex(KeyGenerators.secureRandom(32).generateKey());
         long userId;
-        try {
-            userId = jdbc.queryForObject("INSERT INTO users (email, name, password_hash, program, active, password_setup_required) VALUES (?, ?, ?, ?, TRUE, TRUE) RETURNING id",
-                    Long.class, email, request.name().trim(), passwordEncoder.encode(randomPassword), normalizeProgram(request.program()));
-        } catch (DuplicateKeyException duplicate) {
-            throw new BadRequestException("An account with this email already exists");
+        if (request.password() != null) {
+            // Direct provisioning: the Super Admin chooses the initial password, so the
+            // member can sign in immediately and no setup-email round trip is needed.
+            encodeValidInitialPassword(request.password());
+            try {
+                userId = jdbc.queryForObject("INSERT INTO users (email, name, password_hash, program, active, password_setup_required) VALUES (?, ?, ?, ?, TRUE, FALSE) RETURNING id",
+                        Long.class, email, request.name().trim(), passwordEncoder.encode(request.password()), program);
+            } catch (DuplicateKeyException duplicate) {
+                throw new BadRequestException("An account with this email already exists");
+            }
+            insertRoles(userId, roles);
+            for (Long domainId : domainIds) assignDomainRow(userId, domainId, actor.id());
+            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program, "initialPassword", "direct"));
+        } else {
+            // Historical flow: a random password is stored and a single-use setup link
+            // is emailed to the account holder.
+            requireMailDelivery();
+            String randomPassword = HexFormat.of().formatHex(KeyGenerators.secureRandom(32).generateKey());
+            try {
+                userId = jdbc.queryForObject("INSERT INTO users (email, name, password_hash, program, active, password_setup_required) VALUES (?, ?, ?, ?, TRUE, TRUE) RETURNING id",
+                        Long.class, email, request.name().trim(), passwordEncoder.encode(randomPassword), program);
+            } catch (DuplicateKeyException duplicate) {
+                throw new BadRequestException("An account with this email already exists");
+            }
+            insertRoles(userId, roles);
+            for (Long domainId : domainIds) assignDomainRow(userId, domainId, actor.id());
+            issuePasswordLink(userId, "INITIAL", Duration.ofHours(24));
+            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program));
         }
-        insertRoles(userId, roles);
-        for (Long domainId : domainIds) assignDomainRow(userId, domainId, actor.id());
-        issuePasswordLink(userId, "INITIAL", Duration.ofHours(24));
-        audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", normalizeProgram(request.program())));
         return getAccount(userId, actor);
+    }
+
+    /** Enforces the shared password policy and performs the BCrypt transform. */
+    private void encodeValidInitialPassword(String password) {
+        char[] chars = password.toCharArray();
+        try {
+            InitialSuperAdminBootstrapService.validatePassword(chars);
+        } catch (IllegalArgumentException invalid) {
+            throw new BadRequestException(invalid.getMessage());
+        } finally {
+            java.util.Arrays.fill(chars, '\0');
+        }
     }
 
     @Transactional

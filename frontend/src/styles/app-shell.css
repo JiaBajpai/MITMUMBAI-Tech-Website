@@ -134,6 +134,11 @@
 .account-role-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 13px; }
 .account-role-options label { display: inline-flex; align-items: center; gap: 6px; color: #444; font-size: 10px; }
 .account-role-options input { accent-color: #171717; }
+.account-choice-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 13px; }
+.account-choice-options label { display: inline-flex; align-items: center; gap: 6px; color: #444; font-size: 10px; }
+.account-choice-options input[type="checkbox"] { width: 14px; height: 14px; accent-color: #171717; }
+.app-field-label { color: #444; font-size: 11px; font-weight: 600; }
+.app-field input[aria-invalid="true"], .app-field select[aria-invalid="true"] { border-color: #b04545; }
 .account-role-edit { margin-top: 13px; padding: 12px 0; border-top: 1px solid var(--app-line); }
 .account-role-edit .app-button { margin-left: auto; }
 .account-actions { margin-top: 14px; flex-wrap: wrap; }
@@ -142,7 +147,16 @@
 .app-inline-form { margin-top: 12px; padding: 12px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--app-line); }
 .app-inline-form > label { width: 100%; color: #444; font-size: 11px; font-weight: 600; }
 .app-inline-form select { min-width: min(220px, 100%); min-height: 37px; padding: 7px 9px; border: 1px solid #c9c9c7; background: #fff; color: #171717; font: inherit; font-size: 12px; }
-.account-role-options input[type="checkbox"] { width: 14px; height: 14px; }
+
+/* Administrative create-account form: sectioned account, credential and role blocks. */
+.app-form > .app-fieldset { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.app-form > .app-fieldset + .app-fieldset { margin-top: 4px; }
+.app-fieldset legend { padding: 0 0 9px; color: #555; font-size: 10px; font-weight: 650; letter-spacing: .12em; text-transform: uppercase; border-bottom: 1px solid var(--app-line); width: 100%; }
+.app-field > small { display: block; color: #777; font-size: 10.5px; line-height: 1.5; }
+.app-password-input { display: flex; align-items: stretch; gap: 6px; }
+.app-password-input input { flex: 1; min-width: 0; }
+.app-password-toggle { min-height: 39px; padding: 0 11px; font-size: 10px; }
+@media (max-width: 720px) { .app-form > .app-fieldset { grid-template-columns: 1fr; } }
 
 @media (max-width: 900px) {
   .app-sidebar { width: 230px; }

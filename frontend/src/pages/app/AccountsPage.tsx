@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { accountsApi } from '../../api/accounts'
+import { ApiError } from '../../api/client'
 import { domainsApi } from '../../api/domains'
 import type { AdminAccount, CreateAccountRequest, Domain } from '../../api/types'
 import { useAuth } from '../../app/useAuth'
 import { AppButton, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from '../../components/app/AppUI'
 import { useRemoteData } from '../../hooks/useRemoteData'
+import {
+  ACCOUNT_FIELD_INPUT_IDS,
+  errorSummary,
+  firstInvalidField,
+  validateAccountForm,
+  type AccountFormErrors,
+  type AccountFormField,
+  type AccountFormValues,
+} from './accountFormValidation'
 
 const allRoles = ['SUPER_ADMIN', 'CORE_MEMBER', 'FACULTY', 'DOMAIN_LEAD', 'STUDENT']
 
@@ -28,7 +38,18 @@ export default function AccountsPage() {
   }
 
   async function create(request: CreateAccountRequest) {
-    if (await runAction(() => accountsApi.create(request), 'Account created. A password setup link was sent to the verified account email.')) setCreateOpen(false)
+    const createdWithPassword = Boolean(request.password)
+    setBusy(true); setNotice(null)
+    try {
+      await accountsApi.create(request)
+      setNotice({
+        text: createdWithPassword
+          ? 'Account created. The member can now sign in with the supplied initial password.'
+          : 'Account created. A password setup link was sent to the verified account email.',
+      })
+      accounts.reload()
+      setCreateOpen(false)
+    } finally { setBusy(false) }
   }
 
   return <div className="app-page">
@@ -46,37 +67,162 @@ export default function AccountsPage() {
   </div>
 }
 
-function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCreate }: { isSuperAdmin: boolean; domains: Domain[]; busy: boolean; onCancel: () => void; onCreate: (request: CreateAccountRequest) => Promise<void> }) {
+export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCreate }: { isSuperAdmin: boolean; domains: Domain[]; busy: boolean; onCancel: () => void; onCreate: (request: CreateAccountRequest) => Promise<void> }) {
   const [email, setEmail] = useState('')
   const [name, setName] = useState('')
   const [program, setProgram] = useState('TECHNICAL')
   const [roles, setRoles] = useState<string[]>(['STUDENT'])
   const [domainIds, setDomainIds] = useState<number[]>([])
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
+  const [fieldErrors, setFieldErrors] = useState<AccountFormErrors>({})
   const [error, setError] = useState<string | null>(null)
+  const [submitting, setSubmitting] = useState(false)
   const requiresDomains = roles.includes('DOMAIN_LEAD')
+  const values: AccountFormValues = {
+    name, email, roles, password, confirmPassword,
+    requiresInitialPassword: isSuperAdmin, requiresDomains, domainIds,
+  }
+  const disabled = busy || submitting
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setError(null)
-    if (requiresDomains && !domainIds.length) { setError('Choose at least one domain for a Domain Lead.'); return }
-    try { await onCreate({ email: email.trim(), name: name.trim(), program, roles: isSuperAdmin ? roles : ['STUDENT'], domainIds: requiresDomains ? domainIds : [] }) }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'The account could not be created.') }
+  function clearFieldError(field: AccountFormField) {
+    if (!(field in fieldErrors)) return
+    const rest = { ...fieldErrors }
+    delete rest[field]
+    setFieldErrors(rest)
+    if (Object.keys(rest).length === 0) setError(null)
   }
 
-  return <section className="app-card app-content-section">
-    <h2>Create account</h2><p className="app-muted-copy">The system assigns a unique account ID. The account receives a single-use password setup link by email; no temporary password is shown here.</p>
-    <form className="app-form" onSubmit={(event) => void submit(event)}>
-      <div className="app-field"><label htmlFor="account-name">Full name</label><input id="account-name" required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></div>
-      <div className="app-field"><label htmlFor="account-email">Email address</label><input id="account-email" type="email" required maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} /></div>
-      <div className="app-field"><label htmlFor="account-program">Program</label><select id="account-program" value={program} onChange={(event) => setProgram(event.target.value)}><option value="TECHNICAL">Technical</option><option value="FOUNDATION">Foundation</option></select></div>
-      <div className="app-field"><label>Roles</label>{isSuperAdmin ? <div className="account-role-options">{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => setRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} />{role.replaceAll('_', ' ')}</label>)}</div> : <p className="app-muted-copy">STUDENT (Core Members can create student accounts only)</p>}</div>
-      {requiresDomains && <div className="app-field span-2"><label htmlFor="account-domains">Domain Lead domains</label><select id="account-domains" multiple value={domainIds.map(String)} onChange={(event) => setDomainIds(Array.from(event.target.selectedOptions, (option) => Number(option.value)))}>{domains.map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}</select><small>Use Ctrl/Command to select multiple domains.</small></div>}
+  function validateField(field: AccountFormField) {
+    const message = validateAccountForm(values)[field]
+    const next = { ...fieldErrors }
+    if (message) next[field] = message
+    else delete next[field]
+    setFieldErrors(next)
+    if (Object.keys(next).length === 0) setError(null)
+  }
+
+  function toggleRole(role: string, checked: boolean) {
+    const next = checked ? [...roles, role] : roles.filter((item) => item !== role)
+    setRoles(next)
+    if (!next.includes('DOMAIN_LEAD')) clearFieldError('domains')
+    else clearFieldError('roles')
+  }
+
+  function toggleDomain(domainId: number, checked: boolean) {
+    const next = checked ? [...domainIds, domainId] : domainIds.filter((id) => id !== domainId)
+    setDomainIds(next)
+    if (next.length > 0) clearFieldError('domains')
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (submitting) return
+    setError(null)
+    const errors = validateAccountForm(values)
+    setFieldErrors(errors)
+    const first = firstInvalidField(errors)
+    if (first) {
+      setError(errorSummary(errors))
+      const element = document.getElementById(ACCOUNT_FIELD_INPUT_IDS[first])
+      element?.focus()
+      element?.scrollIntoView?.({ block: 'center' })
+      return
+    }
+    const request: CreateAccountRequest = {
+      email: email.trim(), name: name.trim(), program, roles: isSuperAdmin ? roles : ['STUDENT'], domainIds: requiresDomains ? domainIds : [],
+    }
+    if (isSuperAdmin) request.password = password
+    setSubmitting(true)
+    try {
+      await onCreate(request)
+    } catch (cause) {
+      setFieldErrors(serverFieldErrors(cause))
+      setError(cause instanceof Error ? cause.message : 'The account could not be created.')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const passwordInputType = showPassword ? 'text' : 'password'
+  return <section className="app-card app-content-section create-account-form">
+    <h2>Create account</h2>
+    <p className="app-muted-copy">The system assigns a unique account ID.{isSuperAdmin ? ' The member signs in with the initial password you set here.' : ' The account receives a single-use password setup link by email; no temporary password is shown here.'}</p>
+    <form className="app-form" onSubmit={(event) => void submit(event)} noValidate>
+      <fieldset className="app-fieldset span-2">
+        <legend>Account details</legend>
+        <div className="app-field">
+          <label htmlFor="account-name">Full name</label>
+          <input id="account-name" maxLength={100} autoComplete="off" value={name} onChange={(event) => { setName(event.target.value); clearFieldError('name') }} onBlur={() => validateField('name')} aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? 'account-name-error' : undefined} />
+          {fieldErrors.name && <p className="app-field-error" id="account-name-error" role="alert">{fieldErrors.name}</p>}
+        </div>
+        <div className="app-field">
+          <label htmlFor="account-email">Email address</label>
+          <input id="account-email" type="email" maxLength={255} autoComplete="off" value={email} onChange={(event) => { setEmail(event.target.value); clearFieldError('email') }} onBlur={() => validateField('email')} aria-invalid={Boolean(fieldErrors.email)} aria-describedby={fieldErrors.email ? 'account-email-error' : 'account-email-help'} />
+          {fieldErrors.email ? <p className="app-field-error" id="account-email-error" role="alert">{fieldErrors.email}</p> : <small id="account-email-help">Members sign in with this email address.</small>}
+        </div>
+        <div className="app-field"><label htmlFor="account-program">Program</label><select id="account-program" value={program} onChange={(event) => setProgram(event.target.value)}><option value="TECHNICAL">Technical</option><option value="FOUNDATION">Foundation</option></select></div>
+      </fieldset>
+
+      {isSuperAdmin && <fieldset className="app-fieldset span-2">
+        <legend>Initial password</legend>
+        <div className="app-field account-password-field">
+          <label htmlFor="account-password">Initial password</label>
+          <div className="app-password-input">
+            <input id="account-password" type={passwordInputType} minLength={12} maxLength={128} autoComplete="new-password" value={password} onChange={(event) => { setPassword(event.target.value); clearFieldError('password'); if (confirmPassword) clearFieldError('confirm') }} onBlur={() => validateField('password')} aria-invalid={Boolean(fieldErrors.password)} aria-describedby={fieldErrors.password ? 'account-password-error' : 'account-password-help'} />
+            <button type="button" className="app-button secondary app-password-toggle" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? 'Hide password' : 'Show password'} aria-pressed={showPassword}>{showPassword ? 'Hide' : 'Show'}</button>
+          </div>
+          {fieldErrors.password ? <p className="app-field-error" id="account-password-error" role="alert">{fieldErrors.password}</p> : <small id="account-password-help">Minimum 12 characters. Stored as a secure hash; the plaintext value is never stored, logged, or displayed.</small>}
+        </div>
+        <div className="app-field account-password-field">
+          <label htmlFor="account-confirm-password">Confirm password</label>
+          <div className="app-password-input">
+            <input id="account-confirm-password" type={showConfirm ? 'text' : 'password'} maxLength={128} autoComplete="new-password" value={confirmPassword} onChange={(event) => { setConfirmPassword(event.target.value); clearFieldError('confirm') }} onBlur={() => validateField('confirm')} aria-invalid={Boolean(fieldErrors.confirm)} aria-describedby={fieldErrors.confirm ? 'account-confirm-error' : undefined} />
+            <button type="button" className="app-button secondary app-password-toggle" onClick={() => setShowConfirm((value) => !value)} aria-label={showConfirm ? 'Hide password confirmation' : 'Show password confirmation'} aria-pressed={showConfirm}>{showConfirm ? 'Hide' : 'Show'}</button>
+          </div>
+          {fieldErrors.confirm && <p className="app-field-error" id="account-confirm-error" role="alert">{fieldErrors.confirm}</p>}
+        </div>
+      </fieldset>}
+
+      <fieldset className="app-fieldset span-2">
+        <legend>Roles{requiresDomains ? ' and domains' : ''}</legend>
+        <div className="app-field span-2">
+          <span className="app-field-label">Roles</span>
+          {isSuperAdmin ? <div className="account-role-options" id="account-roles" role="group" aria-label="Roles" tabIndex={-1} aria-invalid={Boolean(fieldErrors.roles)}>{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => toggleRole(role, event.target.checked)} />{role.replaceAll('_', ' ')}</label>)}</div> : <p className="app-muted-copy" aria-label="Assigned role">STUDENT (Core Members can create student accounts only)</p>}
+          {fieldErrors.roles && <p className="app-field-error" role="alert">{fieldErrors.roles}</p>}
+        </div>
+        {requiresDomains && <div className="app-field span-2">
+          <span className="app-field-label" id="account-domains-label">Domain Lead domains</span>
+          <div className="account-choice-options" id="account-domains" role="group" aria-labelledby="account-domains-label" tabIndex={-1} aria-invalid={Boolean(fieldErrors.domains)}>
+            {domains.map((domain) => <label key={domain.id}><input type="checkbox" checked={domainIds.includes(domain.id)} onChange={(event) => toggleDomain(domain.id, event.target.checked)} />{domain.name}</label>)}
+          </div>
+          {fieldErrors.domains && <p className="app-field-error" role="alert">{fieldErrors.domains}</p>}
+          <small>Choose every domain this lead manages. Their task creation is limited to these domains.</small>
+        </div>}
+      </fieldset>
+
       {error && <p className="app-notice error span-2" role="alert">{error}</p>}
-      <div className="app-form-actions"><AppButton type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create account'}</AppButton><AppButton type="button" variant="secondary" onClick={onCancel}>Cancel</AppButton></div>
+      <div className="app-form-actions"><AppButton type="submit" disabled={disabled}>{disabled ? 'Creating…' : 'Create account'}</AppButton><AppButton type="button" variant="secondary" onClick={onCancel}>Cancel</AppButton></div>
     </form>
   </section>
 }
 
-function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<boolean> }) {
+function serverFieldErrors(cause: unknown): AccountFormErrors {
+  if (!(cause instanceof ApiError) || !cause.fieldErrors) return {}
+  const mapping: Record<string, AccountFormField> = {
+    name: 'name', email: 'email', roles: 'roles', password: 'password', domainIds: 'domains',
+  }
+  const errors: AccountFormErrors = {}
+  for (const [field, message] of Object.entries(cause.fieldErrors)) {
+    const target = mapping[field]
+    if (target) errors[target] = message
+  }
+  return errors
+}
+
+export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<boolean> }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(account.name)
   const [email, setEmail] = useState(account.email)
@@ -87,7 +233,10 @@ function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { accou
   const domainNames = useMemo(() => account.domainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.domainIds, domains])
   const isStudentOnly = account.roles.length === 1 && account.roles[0] === 'STUDENT'
 
-  useEffect(() => { setRoles(account.roles) }, [account.roles])
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- pre-existing behaviour: resync role checkboxes when the account row is reloaded
+    setRoles(account.roles)
+  }, [account.roles])
 
   const rolesUnchanged = [...roles].sort().join('|') === [...account.roles].sort().join('|')
 
@@ -107,7 +256,7 @@ function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { accou
   return <article className="app-card account-card">
     <div className="account-card-heading"><div><p className="app-eyebrow">SYSTEM ACCOUNT ID {account.id}</p><h2>{account.name}</h2></div><StatusBadge value={account.active ? 'ACTIVE' : 'INACTIVE'} /></div>
     <p className="account-email">{account.email}</p>
-    <dl className="app-kv"><dt>Program</dt><dd>{account.program}</dd><dt>Roles</dt><dd>{account.roles.map((role) => role.replaceAll('_', ' ')).join(', ')}</dd>{account.roles.includes('DOMAIN_LEAD') && <><dt>Domains</dt><dd>{domainNames.join(', ') || 'No active domains'}</dd></>}{account.passwordSetupRequired && <><dt>Password setup</dt><dd>Pending</dd></>}</dl>
+    <dl className="app-kv"><dt>Program</dt><dd>{account.program}</dd><dt>Roles</dt><dd>{account.roles.map((role) => role.replaceAll('_', ' ')).join(', ')}</dd>{account.roles.includes('DOMAIN_LEAD') && <><dt>Lead domains</dt><dd>{domainNames.join(', ') || 'No active domains'}</dd></>}{account.passwordSetupRequired && <><dt>Password setup</dt><dd>Pending</dd></>}</dl>
     {editing && <form className="app-form account-edit-form" onSubmit={(event) => void save(event)}>
       <div className="app-field"><label htmlFor={`edit-name-${account.id}`}>Name</label><input id={`edit-name-${account.id}`} required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></div>
       <div className="app-field"><label htmlFor={`edit-email-${account.id}`}>Email</label><input id={`edit-email-${account.id}`} type="email" required maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} /></div>
