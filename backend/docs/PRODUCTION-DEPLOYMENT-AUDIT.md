@@ -1,5 +1,9 @@
 # Production deployment audit and Supabase setup
 
+> Historical note: this audit describes V9 as originally written. V18 later
+> archived the seeded FACULTY assignments and removed the role; the V9
+> references below are retained as an accurate record of that migration.
+
 ## Phase 1 migration-constraint report
 
 This report is based on repository sources only. No database connection or

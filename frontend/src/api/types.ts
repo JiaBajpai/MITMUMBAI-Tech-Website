@@ -1,4 +1,4 @@
-export interface Domain { id: number; name: string; description: string; displayOrder: number }
+export interface Domain { id: number; name: string; description: string; displayOrder: number; studentAssignable: boolean }
 export interface UserProfile { userId: number; name: string; email: string; program: string; roles: string[]; bio: string | null; avatarUrl: string | null; githubUrl: string | null; linkedinUrl: string | null; phone: string | null }
 export interface DashboardData {
   profile: { userId: number; name: string; program: string; bio: string | null; avatarUrl: string | null; githubUrl: string | null }
@@ -23,6 +23,6 @@ export interface LeaderboardPage { entries: { rank: number; userId: number; name
 export interface GitHubStatus { provider: string; connected: boolean; username: string | null }
 export interface GitHubAuthStart { provider: string; state: string; authorizationUrl: string }
 export interface GitHubRepository { id: number | null; projectId: number | null; githubRepoId: number; ownerLogin: string; repoName: string; fullName: string; htmlUrl: string; visibility: string; linkedBy: number | null; linkedAt: string | null }
-export interface AdminAccount { id: number; email: string; name: string; program: string; active: boolean; roles: string[]; domainIds: number[]; passwordSetupRequired: boolean }
-export interface CreateAccountRequest { email: string; name: string; program: string; roles: string[]; domainIds: number[]; password?: string }
+export interface AdminAccount { id: number; email: string; name: string; program: string; active: boolean; roles: string[]; domainIds: number[]; studentDomainIds: number[]; passwordSetupRequired: boolean }
+export interface CreateAccountRequest { email: string; name: string; program: string; roles: string[]; domainIds: number[]; studentDomainIds: number[]; password?: string }
 export interface GitHubContribution { id: number; sha: string; message: string; url: string; authorLogin: string; committedAt: string; kernelUserId: number | null; verified: boolean; verifiedAt: string | null }

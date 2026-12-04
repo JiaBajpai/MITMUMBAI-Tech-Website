@@ -28,6 +28,18 @@ class DevFlywayMigrationStrategyTest {
     }
 
     @Test
+    void acceptsPendingVersionedMigrationsAlongsideMissingDemoEntries() {
+        assertThat(DevFlywayMigrationStrategy.isOnlyExcludedDemoMigrations(validation(
+                migration("9", "seed demo users", CoreErrorCode.APPLIED_VERSIONED_MIGRATION_NOT_RESOLVED),
+                migration("10", "seed demo data", CoreErrorCode.APPLIED_VERSIONED_MIGRATION_NOT_RESOLVED),
+                migration("18", "remove faculty and add student domains", CoreErrorCode.RESOLVED_VERSIONED_MIGRATION_NOT_APPLIED))))
+                .isTrue();
+        assertThat(DevFlywayMigrationStrategy.isOnlyExcludedDemoMigrations(validation(
+                migration("18", "remove faculty and add student domains", CoreErrorCode.RESOLVED_VERSIONED_MIGRATION_NOT_APPLIED))))
+                .isTrue();
+    }
+
+    @Test
     void rejectsOtherMissingVersionsAndChecksumOrDescriptionErrors() {
         assertThat(DevFlywayMigrationStrategy.isOnlyExcludedDemoMigrations(validation(
                 migration("11", "project github repositories", CoreErrorCode.APPLIED_VERSIONED_MIGRATION_NOT_RESOLVED))))

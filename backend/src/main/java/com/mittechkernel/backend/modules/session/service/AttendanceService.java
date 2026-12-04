@@ -115,9 +115,6 @@ public class AttendanceService {
         if (currentUser.roles().contains("SUPER_ADMIN") || currentUser.roles().contains("CORE_MEMBER")) {
             return true;
         }
-        if (currentUser.roles().contains("FACULTY")) {
-            return false;
-        }
         if (currentUser.id().equals(session.getLeadId())) {
             return true;
         }

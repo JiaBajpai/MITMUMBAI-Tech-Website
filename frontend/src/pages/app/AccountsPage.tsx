@@ -16,7 +16,7 @@ import {
   type AccountFormValues,
 } from './accountFormValidation'
 
-const allRoles = ['SUPER_ADMIN', 'CORE_MEMBER', 'FACULTY', 'DOMAIN_LEAD', 'STUDENT']
+const allRoles = ['SUPER_ADMIN', 'CORE_MEMBER', 'DOMAIN_LEAD', 'STUDENT']
 
 export default function AccountsPage() {
   const { user } = useAuth()
@@ -53,7 +53,7 @@ export default function AccountsPage() {
   }
 
   return <div className="app-page">
-    <PageHeader eyebrow="ADMINISTRATION / ACCOUNTS" title="Account management" description={isSuperAdmin ? 'Manage member accounts, roles, domain-lead assignments, and password setup.' : 'Manage student accounts only. Privileged roles and domain-lead assignments are restricted to Super Admins.'} actions={<AppButton onClick={() => setCreateOpen((open) => !open)}>{createOpen ? 'Close form' : 'Create account'}</AppButton>} />
+    <PageHeader eyebrow="ADMINISTRATION / ACCOUNTS" title="Account management" description={isSuperAdmin ? 'Manage member accounts, roles, domain-lead assignments, student domains, and password setup.' : 'Manage student accounts only. Privileged roles and domain assignments are restricted to Super Admins.'} actions={<AppButton onClick={() => setCreateOpen((open) => !open)}>{createOpen ? 'Close form' : 'Create account'}</AppButton>} />
     {notice && <p className={`app-notice ${notice.error ? 'error' : 'success'}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</p>}
     {!domains.data && domains.loading && <LoadingState label="Loading domains" />}
     {domains.error && <ErrorState error={domains.error} onRetry={domains.reload} />}
@@ -73,6 +73,7 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
   const [program, setProgram] = useState('TECHNICAL')
   const [roles, setRoles] = useState<string[]>(['STUDENT'])
   const [domainIds, setDomainIds] = useState<number[]>([])
+  const [studentDomainIds, setStudentDomainIds] = useState<number[]>([])
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
@@ -81,6 +82,7 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const requiresDomains = roles.includes('DOMAIN_LEAD')
+  const requiresStudentDomains = isSuperAdmin && roles.includes('STUDENT')
   const values: AccountFormValues = {
     name, email, roles, password, confirmPassword,
     requiresInitialPassword: isSuperAdmin, requiresDomains, domainIds,
@@ -117,6 +119,10 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
     if (next.length > 0) clearFieldError('domains')
   }
 
+  function toggleStudentDomain(domainId: number, checked: boolean) {
+    setStudentDomainIds((current) => checked ? [...current, domainId] : current.filter((id) => id !== domainId))
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (submitting) return
@@ -132,7 +138,7 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
       return
     }
     const request: CreateAccountRequest = {
-      email: email.trim(), name: name.trim(), program, roles: isSuperAdmin ? roles : ['STUDENT'], domainIds: requiresDomains ? domainIds : [],
+      email: email.trim(), name: name.trim(), program, roles: isSuperAdmin ? roles : ['STUDENT'], domainIds: requiresDomains ? domainIds : [], studentDomainIds: requiresStudentDomains ? studentDomainIds : [],
     }
     if (isSuperAdmin) request.password = password
     setSubmitting(true)
@@ -187,7 +193,7 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
       </fieldset>}
 
       <fieldset className="app-fieldset span-2">
-        <legend>Roles{requiresDomains ? ' and domains' : ''}</legend>
+        <legend>Roles{requiresDomains || requiresStudentDomains ? ' and domains' : ''}</legend>
         <div className="app-field span-2">
           <span className="app-field-label">Roles</span>
           {isSuperAdmin ? <div className="account-role-options" id="account-roles" role="group" aria-label="Roles" tabIndex={-1} aria-invalid={Boolean(fieldErrors.roles)}>{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => toggleRole(role, event.target.checked)} />{role.replaceAll('_', ' ')}</label>)}</div> : <p className="app-muted-copy" aria-label="Assigned role">STUDENT (Core Members can create student accounts only)</p>}
@@ -200,6 +206,13 @@ export function CreateAccountForm({ isSuperAdmin, domains, busy, onCancel, onCre
           </div>
           {fieldErrors.domains && <p className="app-field-error" role="alert">{fieldErrors.domains}</p>}
           <small>Choose every domain this lead manages. Their task creation is limited to these domains.</small>
+        </div>}
+        {requiresStudentDomains && <div className="app-field span-2">
+          <span className="app-field-label" id="account-student-domains-label">Student Domains</span>
+          <div className="account-choice-options" id="account-student-domains" role="group" aria-labelledby="account-student-domains-label">
+            {domains.filter((domain) => domain.studentAssignable).map((domain) => <label key={domain.id}><input type="checkbox" checked={studentDomainIds.includes(domain.id)} onChange={(event) => toggleStudentDomain(domain.id, event.target.checked)} />{domain.name}</label>)}
+          </div>
+          <small>{studentDomainIds.length ? `Selected: ${domains.filter((domain) => studentDomainIds.includes(domain.id)).map((domain) => domain.name).join(', ')}` : 'Optional: categorise the student by technical interest. Student domains grant no Domain Lead permissions.'}</small>
         </div>}
       </fieldset>
 
@@ -229,8 +242,11 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
   const [program, setProgram] = useState(account.program)
   const [roles, setRoles] = useState(account.roles)
   const [domainId, setDomainId] = useState('')
+  const [studentDomainIds, setStudentDomainIds] = useState(account.studentDomainIds)
   const [error, setError] = useState<string | null>(null)
   const domainNames = useMemo(() => account.domainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.domainIds, domains])
+  const studentDomainNames = useMemo(() => account.studentDomainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.studentDomainIds, domains])
+  const studentDomainOptions = useMemo(() => domains.filter((domain) => domain.studentAssignable), [domains])
   const isStudentOnly = account.roles.length === 1 && account.roles[0] === 'STUDENT'
 
   useEffect(() => {
@@ -238,7 +254,13 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
     setRoles(account.roles)
   }, [account.roles])
 
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- resync student domain checkboxes when the account row is reloaded
+    setStudentDomainIds(account.studentDomainIds)
+  }, [account.studentDomainIds])
+
   const rolesUnchanged = [...roles].sort().join('|') === [...account.roles].sort().join('|')
+  const studentDomainsUnchanged = [...studentDomainIds].sort().join('|') === [...account.studentDomainIds].sort().join('|')
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(null)
@@ -253,10 +275,16 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Account roles could not be updated.') }
   }
 
+  async function saveStudentDomains() {
+    setError(null)
+    try { await onAction(() => accountsApi.setStudentDomains(account.id, studentDomainIds), 'Student domain assignments updated.') }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Student domain assignments could not be updated.') }
+  }
+
   return <article className="app-card account-card">
     <div className="account-card-heading"><div><p className="app-eyebrow">SYSTEM ACCOUNT ID {account.id}</p><h2>{account.name}</h2></div><StatusBadge value={account.active ? 'ACTIVE' : 'INACTIVE'} /></div>
     <p className="account-email">{account.email}</p>
-    <dl className="app-kv"><dt>Program</dt><dd>{account.program}</dd><dt>Roles</dt><dd>{account.roles.map((role) => role.replaceAll('_', ' ')).join(', ')}</dd>{account.roles.includes('DOMAIN_LEAD') && <><dt>Lead domains</dt><dd>{domainNames.join(', ') || 'No active domains'}</dd></>}{account.passwordSetupRequired && <><dt>Password setup</dt><dd>Pending</dd></>}</dl>
+    <dl className="app-kv"><dt>Program</dt><dd>{account.program}</dd><dt>Roles</dt><dd>{account.roles.map((role) => role.replaceAll('_', ' ')).join(', ')}</dd>{account.roles.includes('STUDENT') && <><dt>Student domains</dt><dd>{studentDomainNames.join(', ') || 'None assigned'}</dd></>}{account.roles.includes('DOMAIN_LEAD') && <><dt>Lead domains</dt><dd>{domainNames.join(', ') || 'No active domains'}</dd></>}{account.passwordSetupRequired && <><dt>Password setup</dt><dd>Pending</dd></>}</dl>
     {editing && <form className="app-form account-edit-form" onSubmit={(event) => void save(event)}>
       <div className="app-field"><label htmlFor={`edit-name-${account.id}`}>Name</label><input id={`edit-name-${account.id}`} required maxLength={100} value={name} onChange={(event) => setName(event.target.value)} /></div>
       <div className="app-field"><label htmlFor={`edit-email-${account.id}`}>Email</label><input id={`edit-email-${account.id}`} type="email" required maxLength={255} value={email} onChange={(event) => setEmail(event.target.value)} /></div>
@@ -264,6 +292,13 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
       <div className="app-form-actions"><AppButton type="submit" disabled={busy}>Save details</AppButton><AppButton type="button" variant="secondary" onClick={() => setEditing(false)}>Cancel</AppButton></div>
     </form>}
     {isSuperAdmin && <div className="account-role-options account-role-edit">{allRoles.map((role) => <label key={role}><input type="checkbox" checked={roles.includes(role)} onChange={(event) => setRoles((current) => event.target.checked ? [...current, role] : current.filter((item) => item !== role))} />{role.replaceAll('_', ' ')}</label>)}<AppButton variant="secondary" disabled={busy || rolesUnchanged} onClick={() => void saveRoles()}>Save roles</AppButton></div>}
+    {isSuperAdmin && account.roles.includes('STUDENT') && <div className="account-role-edit">
+      <span className="app-field-label">Student domains</span>
+      <div className="account-choice-options" role="group" aria-label="Student domains">
+        {studentDomainOptions.map((domain) => <label key={domain.id}><input type="checkbox" checked={studentDomainIds.includes(domain.id)} onChange={(event) => setStudentDomainIds((current) => event.target.checked ? [...current, domain.id] : current.filter((id) => id !== domain.id))} />{domain.name}</label>)}
+      </div>
+      <AppButton variant="secondary" disabled={busy || studentDomainsUnchanged} onClick={() => void saveStudentDomains()}>Save student domains</AppButton>
+    </div>}
     {isSuperAdmin && <div className="app-inline-form"><label htmlFor={`domain-${account.id}`}>Domain lead assignment</label><select id={`domain-${account.id}`} value={domainId} onChange={(event) => setDomainId(event.target.value)}><option value="">Choose domain</option>{domains.map((domain) => <option key={domain.id} value={domain.id}>{domain.name}</option>)}</select><AppButton variant="secondary" disabled={busy || !domainId} onClick={() => void onAction(() => accountsApi.assignDomain(account.id, Number(domainId)), 'Domain lead assignment saved.')}>Assign</AppButton>{account.domainIds.map((id) => <AppButton key={id} variant="secondary" disabled={busy} onClick={() => { const label = domains.find((domain) => domain.id === id)?.name || `domain ${id}`; if (window.confirm(`Remove ${account.name} from ${label} lead duties?`)) void onAction(() => accountsApi.removeDomain(account.id, id), 'Domain lead assignment removed.') }}>Remove {domains.find((domain) => domain.id === id)?.name || id}</AppButton>)}</div>}
     {error && <p className="app-notice error" role="alert">{error}</p>}
     <div className="app-form-actions account-actions">

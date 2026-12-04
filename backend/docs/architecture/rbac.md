@@ -51,28 +51,6 @@ The system defines five system-wide roles. Roles are assigned to users via the `
 
 ---
 
-### FACULTY
-
-**Scope**: Global (advisory/oversight)
-
-**Responsibilities**:
-- View-only access to club analytics and reports
-- Event approval for official events
-- Foundation Program advisory (view progress, provide feedback)
-- Student mentorship (assigned students)
-- Domain advisory (assigned domains)
-
-**Permissions**:
-- `analytics:view_reports`
-- `event:approve_official`
-- `foundation:view_progress`, `foundation:provide_feedback`
-- `user:view_assigned_students`
-- `domain:view_assigned`
-
-**Assignment**: By SUPER_ADMIN or CORE_MEMBER
-
----
-
 ### DOMAIN_LEAD
 
 **Scope**: Scoped to **one or more assigned technical domains**
@@ -129,13 +107,32 @@ The system defines five system-wide roles. Roles are assigned to users via the `
 
 ---
 
+## Student Technical Domains
+
+STUDENT accounts may optionally be categorised into one or more technical domains
+(BACKEND, FRONTEND, AI/ML, IOT, COMPETITIVE PROGRAMMING, FOUNDATIONAL). Student
+domains are metadata used for organisation and reporting; they are **not** RBAC
+roles and grant **no** Domain Lead permissions.
+
+- **Storage**: `domain_members (domain_id, user_id)` with `domains.student_assignable = TRUE`.
+- **Management**: Super Admin only, through account creation or
+  `PUT /api/v1/admin/users/{id}/student-domains`.
+- **Separation**: `domain_leads (domain_id, user_id)` remains the
+  permission-granting DOMAIN_LEAD scope. A student domain never creates a
+  `domain_leads` row, and removing a student domain never removes the user's
+  STUDENT role.
+- **Optional**: existing account creation rules did not require a domain for
+  STUDENT accounts, so zero student domains remains valid.
+
+---
+
 ## Role Hierarchy (for Spring Security)
 
 ```
-SUPER_ADMIN > CORE_MEMBER > FACULTY > DOMAIN_LEAD > STUDENT
+SUPER_ADMIN > CORE_MEMBER > DOMAIN_LEAD > STUDENT
 ```
 
-**Note**: This hierarchy is for **global permission inheritance only**. DOMAIN_LEAD permissions are **domain-scoped** and do not inherit global permissions from FACULTY/CORE_MEMBER. The hierarchy ensures SUPER_ADMIN can do everything CORE_MEMBER can, etc.
+**Note**: This hierarchy is for **global permission inheritance only**. DOMAIN_LEAD permissions are **domain-scoped** and do not inherit global permissions from CORE_MEMBER. The hierarchy ensures SUPER_ADMIN can do everything CORE_MEMBER can, etc.
 
 ---
 
@@ -235,12 +232,13 @@ All prefixed with `domain:{domainId}:`
 
 1. **SUPER_ADMIN**: Created via database seed / Flyway migration
 2. **CORE_MEMBER**: Assigned by SUPER_ADMIN via admin UI or API
-3. **FACULTY**: Assigned by SUPER_ADMIN or CORE_MEMBER
-4. **DOMAIN_LEAD**: Assigned via `domain` module API (`DomainLeadService.assignLead()`)
+3. **DOMAIN_LEAD**: Assigned via `domain` module API (`DomainLeadService.assignLead()`)
    - Creates `DomainLeadAssignment` with `domainId`, `userId`, `startDate`, `endDate`
    - `user` module adds `DOMAIN_LEAD` role to `UserRole`
    - Automatic revocation via scheduled job checking `endDate`
-5. **STUDENT**: Default on user registration
+4. **STUDENT**: Default on user registration. Super Admins may additionally
+   assign zero or more student technical domains; these are stored in
+   `domain_members` and never grant DOMAIN_LEAD scope.
 
 ---
 

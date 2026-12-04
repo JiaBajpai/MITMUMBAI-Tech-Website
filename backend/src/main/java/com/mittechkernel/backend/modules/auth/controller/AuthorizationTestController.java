@@ -32,12 +32,6 @@ public class AuthorizationTestController {
         return ResponseEntity.ok(ApiResponse.success("core-member-ok", request));
     }
 
-    @GetMapping("/faculty")
-    @PreAuthorize("hasRole('FACULTY')")
-    public ResponseEntity<ApiResponse<String>> faculty(HttpServletRequest request) {
-        return ResponseEntity.ok(ApiResponse.success("faculty-ok", request));
-    }
-
     @GetMapping("/system")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
     public ResponseEntity<ApiResponse<String>> system(HttpServletRequest request) {

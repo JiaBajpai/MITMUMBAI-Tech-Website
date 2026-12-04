@@ -31,7 +31,6 @@ Routes below omit the shared /api/v1 prefix unless the Actuator path is shown. A
 | GET /auth/me | — | 200 UserPublicResponse | Authenticated; current account | Implemented and tested: AuthFlowIntegrationTest, RbacIntegrationTest |
 | GET /test/student | — | 200 student-ok | STUDENT | Implemented and tested: RbacIntegrationTest; diagnostic only |
 | GET /test/core-member | — | 200 core-member-ok | CORE_MEMBER | Implemented and tested: RbacIntegrationTest; diagnostic only |
-| GET /test/faculty | — | 200 faculty-ok | FACULTY | Implemented and tested: RbacIntegrationTest; diagnostic only |
 | GET /test/system | — | 200 system-ok | SUPER_ADMIN | Implemented and tested: RbacIntegrationTest; diagnostic only |
 | GET /test/domain?domainId={id} | — | 200 domain-access-ok:{id} | DOMAIN_LEAD assigned to that active domain | Implemented and tested: RbacIntegrationTest; diagnostic only |
 | GET /me/profile | — | 200 UserProfileResponse | Authenticated; own account only | Implemented and tested: UserProfileApiIntegrationTest |
@@ -44,19 +43,19 @@ UserPublicResponse fields: id, name, email, program, roles. UserProfileResponse 
 
 | Method and path | Query/body | Response | Authorization | Status and test |
 |---|---|---|---|---|
-| GET /domains | — | 200 DomainResponse[]: id, name, description, displayOrder | Authenticated | Implemented and tested: DomainApiIntegrationTest |
+| GET /domains | — | 200 DomainResponse[]: id, name, description, displayOrder, studentAssignable | Authenticated | Implemented and tested: DomainApiIntegrationTest |
 | GET /domains/{id} | — | 200 DomainResponse | Assigned DOMAIN_LEAD only | Implemented and tested: DomainApiIntegrationTest |
 | GET /resources | domainId?, type?, difficulty?, topic? | 200 ResourceResponse[] | Authenticated; Domain Leads restricted to assigned domains | Implemented and tested: ResourceApiIntegrationTest |
 | GET /resources/{id} | — | 200 ResourceResponse | Authenticated; Domain Leads restricted to assigned domain | Implemented and tested: ResourceApiIntegrationTest |
 | GET /sessions | domainId?, program?, type?, date? (YYYY-MM-DD) | 200 SessionResponse[] | Authenticated; Domain Leads see assigned domains | Implemented and tested: SessionAttendanceApiIntegrationTest, FoundationProgramIntegrationTest |
 | GET /sessions/{id} | — | 200 SessionResponse | Authenticated; Domain Leads restricted to assigned domain | Implemented and tested: SessionAttendanceApiIntegrationTest, FoundationProgramIntegrationTest |
-| GET /sessions/{id}/attendance | — | 200 AttendanceResponse[] | Super Admin/Core Member, session lead, or technical Domain Lead for session domain. Faculty cannot view attendance here. | Implemented and tested: SessionAttendanceApiIntegrationTest, FoundationProgramIntegrationTest |
+| GET /sessions/{id}/attendance | — | 200 AttendanceResponse[] | Super Admin/Core Member, session lead, or technical Domain Lead for session domain. Student technical domains grant no attendance management. | Implemented and tested: SessionAttendanceApiIntegrationTest, FoundationProgramIntegrationTest |
 | POST /sessions/{id}/attendance | AttendanceRequest: userId, status | 201 AttendanceResponse | Same attendance managers; participant program must match session; duplicate attendance rejected | Implemented and tested: SessionAttendanceApiIntegrationTest, FoundationProgramIntegrationTest |
 | GET /me/attendance | — | 200 AttendanceResponse[] | Authenticated; own records only | Implemented and tested: SessionAttendanceApiIntegrationTest |
 | GET /tasks | sessionId? | 200 TaskResponse[] | Authenticated; Domain Leads see tasks in assigned domains | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
 | GET /tasks/{id} | — | 200 TaskResponse | Authenticated; Domain Leads restricted to assigned domain | Implemented and tested: TaskApiIntegrationTest |
 | POST /tasks | TaskRequest: sessionId, projectId?, title, requirements?, deadline?, verificationRequired?, assigneeId?, status? | 201 TaskResponse | Super Admin/Core Member or assigned technical Domain Lead; Foundation task creation is privileged-only; assignee program must match session; new status is OPEN | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
-| PATCH /tasks/{id} | Partial TaskRequest | 200 TaskResponse | Super Admin/Core Member or assigned technical Domain Lead; assignees and Faculty cannot edit; status changes use completion/verification routes | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
+| PATCH /tasks/{id} | Partial TaskRequest | 200 TaskResponse | Super Admin/Core Member or assigned technical Domain Lead; assignees and non-privileged STUDENT accounts cannot edit; status changes use completion/verification routes | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
 | POST /tasks/{id}/complete | TaskCompletionRequest: repoUrl, commitSha?, notes? | 200 TaskResponse | Assignee or privileged role for technical task; programs must match. Foundation completion is limited to assigned Foundation participant. | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
 | POST /tasks/{id}/verify | — | 200 TaskResponse | Super Admin/Core Member or assigned technical Domain Lead; Foundation verification is privileged-only | Implemented and tested: TaskApiIntegrationTest, FoundationProgramIntegrationTest |
 

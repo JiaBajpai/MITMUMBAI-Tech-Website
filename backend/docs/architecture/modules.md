@@ -52,8 +52,9 @@ Each module under `com.mittechkernel.backend.modules` represents a distinct busi
 - Core user identity (student ID, email, name, contact info)
 - Account lifecycle (registration, activation, deactivation, deletion)
 - Profile management (avatar, bio, preferences)
-- Role assignment (RBAC roles: SUPER_ADMIN, CORE_MEMBER, FACULTY, DOMAIN_LEAD, STUDENT)
-- Domain lead assignments (mapping user ↔ domain)
+- Role assignment (RBAC roles: SUPER_ADMIN, CORE_MEMBER, DOMAIN_LEAD, STUDENT)
+- Domain lead assignments (mapping user ↔ domain for DOMAIN_LEAD scope)
+- Student technical domain assignments (mapping STUDENT ↔ domain, no permissions)
 - Account verification (email, student ID)
 
 ### Owns

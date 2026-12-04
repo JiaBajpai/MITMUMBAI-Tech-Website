@@ -27,7 +27,6 @@ Feedback loop: `LEARN → PRACTICE → BUILD → CONTRIBUTE → MEASURE → RECO
 ```text
 SUPER_ADMIN
  └── CORE_MEMBER (org operations, replaces Admin + Tech Secretary)
-     ├── FACULTY (read-only oversight)
      ├── DOMAIN_LEAD (scoped to assigned domains, e.g. Prem → Backend + AI/ML/IoT)
      └── STUDENT
 ```
@@ -83,7 +82,7 @@ P0 = demo-critical · P1 = simplified/stretch · P2 = optional · P3 = post-MVP
 | Search/filter/pagination + indexes | P0 | YES | S | All lists | `page/size/sort/q/domain/status` |
 | Live GitHub API verification | P1 | STRETCH | M | Tasks | Deferred: mock is enough |
 | Personalized learning reco (3 rules) | P1 | If time | S | Skills | `IF pg>60 AND redis<20 THEN redis` |
-| Foundation filter + board / Faculty read-only | P1 | Simplified | S | Users | No report builder |
+| Foundation filter + board | P1 | Simplified | S | Users | No report builder |
 | Redis / WS chat / Kafka / ES / K8s / ML | P2/P3 | NO | M/H | — | Ops cost kills Day 3; doc defers WS; T.Query + SQL suffices |
 
 ---
@@ -118,7 +117,7 @@ P0 = demo-critical · P1 = simplified/stretch · P2 = optional · P3 = post-MVP
 
 | # | Task | Team | Hrs |
 |---|---|---|---|
-| 3.1 | Proposal revise loop, Lead verify btn, 3 learning rules, foundation filter, faculty read-only, audit page | BE 3 + FE 3 | 6 |
+| 3.1 | Proposal revise loop, Lead verify btn, 3 learning rules, foundation filter, audit page | BE 3 + FE 3 | 6 |
 | 3.2 | Tests: BE authz + reco/XP units + 1 MockMvc/controller; FE happy-path + 1 Playwright | Both | 3 |
 | 3.3 | Docker compose + seed demo data (20 users, 10 sessions, 6 projects) + indexes | BE | 2 |
 | 3.4 | Bugfix + rehearsal + fallback screenshots | Both | 3 |
@@ -258,7 +257,7 @@ GET /me/project-recommendations?limit=5 → [{projectId,name,matchPercent,why[]}
 GET /me/skills  GET /me/xp  GET /me/learning-recommendations
 GET /leaderboards/overall?program=TECHNICAL  GET /leaderboards/domain/{domainId}
 GET /notifications?unread=true  POST /notifications/{id}/read
-GET /analytics/me  GET /analytics/overview (Core/Faculty)
+GET /analytics/me  GET /analytics/overview (Core Member)
 GET /admin/audit  PATCH /admin/users/{id}/role
 ```
 

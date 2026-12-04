@@ -129,31 +129,32 @@ class FoundationProgramIntegrationTest {
     }
 
     @Test
-    void foundationTaskAndAttendanceAuthorizationUsesProgramAndFacultyIsReadOnly() throws Exception {
+    void foundationTaskAndAttendanceAuthorizationUsesProgramAndMembershipScope() throws Exception {
         String coreToken = login("core@kernel.ac.in", "Kernel@123");
-        String facultyToken = login("faculty@kernel.ac.in", "Kernel@123");
+        // V18 removed FACULTY, so this seeded account is a plain technical STUDENT.
+        String technicalStudentToken = login("faculty@kernel.ac.in", "Kernel@123");
         String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
         String participantToken = login(email, PASSWORD);
         Long taskId = createFoundationTask(coreToken, participantId);
 
         mockMvc.perform(get("/api/v1/sessions/{id}", sessionId)
-                        .header("Authorization", "Bearer " + facultyToken))
+                        .header("Authorization", "Bearer " + technicalStudentToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.program").value("FOUNDATION"));
         mockMvc.perform(get("/api/v1/tasks/{id}", taskId)
-                        .header("Authorization", "Bearer " + facultyToken))
+                        .header("Authorization", "Bearer " + technicalStudentToken))
                 .andExpect(status().isOk());
         mockMvc.perform(patch("/api/v1/tasks/{id}", taskId)
-                        .header("Authorization", "Bearer " + facultyToken)
-                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Faculty edit\"}"))
+                        .header("Authorization", "Bearer " + technicalStudentToken)
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Student edit\"}"))
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/tasks/{id}/complete", taskId)
-                        .header("Authorization", "Bearer " + facultyToken)
+                        .header("Authorization", "Bearer " + technicalStudentToken)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"repoUrl\":\"https://example.test/faculty-work\"}"))
+                        .content("{\"repoUrl\":\"https://example.test/student-work\"}"))
                 .andExpect(status().isForbidden());
         mockMvc.perform(post("/api/v1/sessions/{id}/attendance", sessionId)
-                        .header("Authorization", "Bearer " + facultyToken)
+                        .header("Authorization", "Bearer " + technicalStudentToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"userId\":" + participantId + ",\"status\":\"PRESENT\"}"))
                 .andExpect(status().isForbidden());

@@ -29,7 +29,8 @@ class ProductionFlywayMigrationBundleTest {
             "V14__xp_activity_idempotency.sql",
             "V15__account_administration_and_password_setup.sql",
             "V16__case_insensitive_user_email_uniqueness.sql",
-            "V17__invalidate_access_sessions_on_password_change.sql"
+            "V17__invalidate_access_sessions_on_password_change.sql",
+            "V18__remove_faculty_and_add_student_domains.sql"
     );
 
     @Test

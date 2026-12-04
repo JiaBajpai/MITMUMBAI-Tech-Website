@@ -175,9 +175,6 @@ public class TaskService {
         Task task = taskRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Task", id));
 
-        if (isReadOnlyFaculty(currentUser)) {
-            throw new ForbiddenException("Faculty accounts have read-only access");
-        }
         if (!userProgram(currentUser.id()).equalsIgnoreCase(sessionProgram(task.getSessionId()))) {
             throw new ForbiddenException("Task and participant programs must match");
         }
@@ -227,8 +224,7 @@ public class TaskService {
                 .orElseThrow(() -> new ResourceNotFoundException("Task", id));
 
         Long sessionDomainId = sessionDomainId(task.getSessionId());
-        if (!isPrivileged(currentUser) && (isReadOnlyFaculty(currentUser)
-                || "FOUNDATION".equals(sessionProgram(task.getSessionId()))
+        if (!isPrivileged(currentUser) && ("FOUNDATION".equals(sessionProgram(task.getSessionId()))
                 || !hasDomainAccess(currentUser.id(), sessionDomainId))) {
             throw new ForbiddenException("Only a privileged user or the session domain lead can verify this task");
         }
@@ -333,7 +329,7 @@ public class TaskService {
         if (isPrivileged(currentUser)) {
             return true;
         }
-        if (isReadOnlyFaculty(currentUser) || "FOUNDATION".equals(sessionProgram(task.getSessionId()))) {
+        if ("FOUNDATION".equals(sessionProgram(task.getSessionId()))) {
             return false;
         }
         Long sessionDomainId = sessionDomainId(task.getSessionId());
@@ -342,10 +338,6 @@ public class TaskService {
 
     private boolean isPrivileged(CurrentUser currentUser) {
         return currentUser.roles().contains("SUPER_ADMIN") || currentUser.roles().contains("CORE_MEMBER");
-    }
-
-    private boolean isReadOnlyFaculty(CurrentUser currentUser) {
-        return currentUser.roles().contains("FACULTY") && !isPrivileged(currentUser);
     }
 
     private void validateAssigneeProgram(Long sessionId, Long assigneeId) {

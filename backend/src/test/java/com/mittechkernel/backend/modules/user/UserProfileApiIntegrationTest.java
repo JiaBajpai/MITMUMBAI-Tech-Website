@@ -84,7 +84,7 @@ class UserProfileApiIntegrationTest {
                 .andExpect(jsonPath("$.data.githubUrl").value("https://github.com/alex-thomas"))
                 .andExpect(jsonPath("$.data.linkedinUrl").value("https://linkedin.com/in/alex-thomas"))
                 .andExpect(jsonPath("$.data.phone").value("+1-555-0102"))
-                .andExpect(jsonPath("$.data.roles[0]").value("FACULTY"));
+                .andExpect(jsonPath("$.data.roles[0]").value("STUDENT"));
     }
 
     @Test
@@ -99,7 +99,7 @@ class UserProfileApiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.email").value("faculty@kernel.ac.in"))
                 .andExpect(jsonPath("$.data.program").value("TECHNICAL"))
-                .andExpect(jsonPath("$.data.roles[0]").value("FACULTY"));
+                .andExpect(jsonPath("$.data.roles[0]").value("STUDENT"));
     }
 
     @Test

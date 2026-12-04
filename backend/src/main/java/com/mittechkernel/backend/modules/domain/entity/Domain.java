@@ -28,6 +28,9 @@ public class Domain {
     @Column(name = "display_order", nullable = false)
     private Integer displayOrder = 0;
 
+    @Column(name = "student_assignable", nullable = false)
+    private boolean studentAssignable;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -67,6 +70,14 @@ public class Domain {
 
     public void setDisplayOrder(Integer displayOrder) {
         this.displayOrder = displayOrder;
+    }
+
+    public boolean isStudentAssignable() {
+        return studentAssignable;
+    }
+
+    public void setStudentAssignable(boolean studentAssignable) {
+        this.studentAssignable = studentAssignable;
     }
 
     public Instant getCreatedAt() {

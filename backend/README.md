@@ -176,9 +176,9 @@ DTOs are used at API boundaries. Entities never leak across module boundaries.
 - No module accesses another module's JPA entities or repositories directly
 
 ### RBAC Model
-Five system-wide roles: `SUPER_ADMIN`, `CORE_MEMBER`, `FACULTY`, `DOMAIN_LEAD`, `STUDENT`.
+Four system-wide roles: `SUPER_ADMIN`, `CORE_MEMBER`, `DOMAIN_LEAD`, `STUDENT`.
 
-**Critical**: `DOMAIN_LEAD` is **domain-scoped** — permissions apply only to explicitly assigned technical domains. It is NOT a globally privileged role.
+**Critical**: `DOMAIN_LEAD` is **domain-scoped** — permissions apply only to explicitly assigned technical domains. It is NOT a globally privileged role. STUDENT accounts may optionally be categorised into technical domains (stored in `domain_members`); this is metadata only and grants no Domain Lead permissions.
 
 ### Foundation Program
 The Foundation Program is a **separate program/scope**, NOT an RBAC role. It has its own internal roles (`PARTICIPANT`, `MENTOR`, `COORDINATOR`) managed within the `foundation` module. A user can be a `STUDENT` in RBAC AND a Foundation participant simultaneously.

@@ -5,6 +5,7 @@ import com.mittechkernel.backend.modules.admin.dto.AccountResponse;
 import com.mittechkernel.backend.modules.admin.dto.CreateAccountRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateAccountRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateRolesRequest;
+import com.mittechkernel.backend.modules.admin.dto.UpdateStudentDomainsRequest;
 import com.mittechkernel.backend.modules.admin.service.AccountAdministrationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -55,6 +56,11 @@ public class AccountAdministrationController {
     @PutMapping("/{userId}/domains/{domainId}")
     public ResponseEntity<ApiResponse<AccountResponse>> assignDomain(@PathVariable long userId, @PathVariable long domainId, HttpServletRequest request) {
         return ResponseEntity.ok(ApiResponse.success(service.assignDomainLead(userId, domainId), request));
+    }
+
+    @PutMapping("/{userId}/student-domains")
+    public ResponseEntity<ApiResponse<AccountResponse>> setStudentDomains(@PathVariable long userId, @Valid @RequestBody UpdateStudentDomainsRequest body, HttpServletRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(service.setStudentDomains(userId, body), request));
     }
 
     @DeleteMapping("/{userId}/domains/{domainId}")

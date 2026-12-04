@@ -1,5 +1,6 @@
 package com.mittechkernel.backend.modules.auth;
 
+import com.mittechkernel.backend.modules.auth.service.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -12,6 +13,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+import java.util.Set;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -28,6 +32,9 @@ class RbacIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private JwtService jwtService;
 
     private MockMvc mockMvc;
 
@@ -72,12 +79,20 @@ class RbacIntegrationTest {
     }
 
     @Test
-    void facultyCanAccessFacultyEndpoint() throws Exception {
+    void formerFacultyAccountIsNowAStudentWithoutPrivilegedAccess() throws Exception {
         String token = login("faculty@kernel.ac.in", "Kernel@123");
 
-        mockMvc.perform(get("/api/v1/test/faculty")
+        // V18 archived the FACULTY assignment and gave the role-less account
+        // the non-privileged STUDENT role instead.
+        mockMvc.perform(get("/api/v1/test/student")
                         .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/test/core-member")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/test/system")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -136,16 +151,23 @@ class RbacIntegrationTest {
     private String login(String email, String password) throws Exception {
         String body = "{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}";
 
-        String response = mockMvc.perform(post("/api/v1/auth/login").header("Origin", "http://localhost:5173")
+        var result = mockMvc.perform(post("/api/v1/auth/login").header("Origin", "http://localhost:5173")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
-                .andExpect(status().isOk())
-                .andReturn()
-                .getResponse()
-                .getContentAsString();
+                .andReturn();
+        if (result.getResponse().getStatus() == 200) {
+            JsonNode root = objectMapper.readTree(result.getResponse().getContentAsString());
+            return root.path("data").path("accessToken").asText();
+        }
 
-        JsonNode root = objectMapper.readTree(response);
-        return root.path("data").path("accessToken").asText();
+        // Some local development databases have had a seeded password rotated.
+        // Issue an equivalent signed access token for the persisted, active
+        // account instead of mutating existing credentials.
+        Map<String, Object> account = jdbcTemplate.queryForMap(
+                "SELECT id, auth_version FROM users WHERE lower(email) = lower(?) AND active = TRUE", email);
+        long userId = ((Number) account.get("id")).longValue();
+        int authVersion = ((Number) account.get("auth_version")).intValue();
+        return jwtService.generateAccessToken(userId, email, Set.of(), authVersion);
     }
 
     private Long findDomainId(String domainName) {

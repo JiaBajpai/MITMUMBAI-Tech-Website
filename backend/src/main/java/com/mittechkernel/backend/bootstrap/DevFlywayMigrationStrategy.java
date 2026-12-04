@@ -13,8 +13,9 @@ import java.util.Set;
 
 /**
  * Keeps the dev migration bundle demo-free while allowing databases that already
- * applied the historical V9/V10 demo seeds to start. Every other validation error
- * remains fatal.
+ * applied the historical V9/V10 demo seeds to start. Pending versioned migrations
+ * are also allowed so a newly added migration can be applied on the next boot.
+ * Every other validation error remains fatal.
  */
 @Component
 @Profile("dev")
@@ -29,11 +30,12 @@ public class DevFlywayMigrationStrategy implements FlywayMigrationStrategy {
         }
 
         // Flyway's ignore patterns are type-wide, not version-specific. They are
-        // applied only after the preflight proves V9/V10 are the sole validation
-        // errors, so a missing or changed migration at any other version still fails.
+        // applied only after the preflight proves V9/V10 are the only missing
+        // migrations and every other difference is a pending migration, so a
+        // missing or changed migration at any other version still fails.
         Flyway.configure()
                 .configuration(flyway.getConfiguration())
-                .ignoreMigrationPatterns("versioned:missing")
+                .ignoreMigrationPatterns("versioned:missing", "versioned:pending")
                 .load()
                 .migrate();
     }
@@ -41,7 +43,8 @@ public class DevFlywayMigrationStrategy implements FlywayMigrationStrategy {
     static boolean isOnlyExcludedDemoMigrations(ValidateResult validation) {
         if (validation.validationSuccessful) return true;
         if (validation.invalidMigrations.isEmpty()) return false;
-        return validation.invalidMigrations.stream().allMatch(DevFlywayMigrationStrategy::isExcludedDemoMigration);
+        return validation.invalidMigrations.stream()
+                .allMatch(migration -> isExcludedDemoMigration(migration) || isPendingMigration(migration));
     }
 
     private static boolean isExcludedDemoMigration(ValidateOutput migration) {
@@ -51,5 +54,10 @@ public class DevFlywayMigrationStrategy implements FlywayMigrationStrategy {
         }
         String expectedDescription = migration.version.equals("9") ? "seed demo users" : "seed demo data";
         return migration.description != null && migration.description.equalsIgnoreCase(expectedDescription);
+    }
+
+    private static boolean isPendingMigration(ValidateOutput migration) {
+        return migration.errorDetails != null
+                && migration.errorDetails.errorCode == CoreErrorCode.RESOLVED_VERSIONED_MIGRATION_NOT_APPLIED;
     }
 }

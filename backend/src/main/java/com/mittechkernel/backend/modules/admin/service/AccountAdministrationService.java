@@ -10,6 +10,7 @@ import com.mittechkernel.backend.modules.admin.dto.AccountResponse;
 import com.mittechkernel.backend.modules.admin.dto.CreateAccountRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateAccountRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateRolesRequest;
+import com.mittechkernel.backend.modules.admin.dto.UpdateStudentDomainsRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -35,7 +36,7 @@ import java.util.stream.Collectors;
 @Service
 public class AccountAdministrationService {
     private static final long ACTIVE_SUPER_ADMIN_LOCK_KEY = 734921842L;
-    private static final Set<String> VALID_ROLES = Set.of("SUPER_ADMIN", "CORE_MEMBER", "FACULTY", "DOMAIN_LEAD", "STUDENT");
+    private static final Set<String> VALID_ROLES = Set.of("SUPER_ADMIN", "CORE_MEMBER", "DOMAIN_LEAD", "STUDENT");
     private final JdbcTemplate jdbc;
     private final CurrentUserService currentUserService;
     private final PasswordEncoder passwordEncoder;
@@ -74,10 +75,14 @@ public class AccountAdministrationService {
         if (emailExists(email)) throw new BadRequestException("An account with this email already exists");
         Set<String> roles = normalizeRoles(request.roles());
         List<Long> domainIds = request.domainIds() == null ? List.of() : request.domainIds().stream().distinct().sorted().toList();
+        List<Long> studentDomainIds = request.studentDomainIds() == null ? List.of() : request.studentDomainIds().stream().distinct().sorted().toList();
         if (!isSuperAdmin(actor) && !roles.equals(Set.of("STUDENT"))) throw new ForbiddenException("Core Members may create student accounts only");
         if (!isSuperAdmin(actor) && request.password() != null) throw new ForbiddenException("Only Super Admins may set an initial password");
+        if (!isSuperAdmin(actor) && !studentDomainIds.isEmpty()) throw new ForbiddenException("Only Super Admins may assign student domains");
+        if (!roles.contains("STUDENT") && !studentDomainIds.isEmpty()) throw new BadRequestException("Student domains can only be assigned to STUDENT accounts");
         if (roles.contains("DOMAIN_LEAD") != !domainIds.isEmpty()) throw new BadRequestException("Domain Lead accounts must have at least one domain assignment");
         validateDomains(domainIds);
+        validateStudentDomains(studentDomainIds);
         String program = normalizeProgram(request.program());
 
         long userId;
@@ -93,7 +98,8 @@ public class AccountAdministrationService {
             }
             insertRoles(userId, roles);
             for (Long domainId : domainIds) assignDomainRow(userId, domainId, actor.id());
-            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program, "initialPassword", "direct"));
+            for (Long studentDomainId : studentDomainIds) insertStudentDomainRow(userId, studentDomainId);
+            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program, "initialPassword", "direct", "studentDomainIds", studentDomainIds));
         } else {
             // Historical flow: a random password is stored and a single-use setup link
             // is emailed to the account holder.
@@ -107,8 +113,9 @@ public class AccountAdministrationService {
             }
             insertRoles(userId, roles);
             for (Long domainId : domainIds) assignDomainRow(userId, domainId, actor.id());
+            for (Long studentDomainId : studentDomainIds) insertStudentDomainRow(userId, studentDomainId);
             issuePasswordLink(userId, "INITIAL", Duration.ofHours(24));
-            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program));
+            audit.record(actor.id(), "ACCOUNT_CREATE", userId, Map.of("roles", roles, "program", program, "studentDomainIds", studentDomainIds));
         }
         return getAccount(userId, actor);
     }
@@ -155,9 +162,24 @@ public class AccountAdministrationService {
         if (existing.roles().contains("SUPER_ADMIN") && existing.active() && !next.contains("SUPER_ADMIN")) ensureNotLastActiveAdmin();
         if (next.contains("DOMAIN_LEAD") && existing.domainIds().isEmpty()) throw new BadRequestException("Assign at least one domain before granting DOMAIN_LEAD");
         if (!next.contains("DOMAIN_LEAD")) jdbc.update("DELETE FROM domain_leads WHERE user_id = ?", userId);
+        if (!next.contains("STUDENT")) deleteStudentDomainAssignments(userId);
         jdbc.update("DELETE FROM user_roles WHERE user_id = ?", userId);
         insertRoles(userId, next);
         audit.record(actor.id(), "ROLE_ASSIGN", userId, Map.of("roles", next));
+        return getAccount(userId, actor);
+    }
+
+    @Transactional
+    public AccountResponse setStudentDomains(long userId, UpdateStudentDomainsRequest request) {
+        CurrentUser actor = currentUserService.getCurrentUser();
+        if (!isSuperAdmin(actor)) throw new ForbiddenException("Only Super Admins may manage student domain assignments");
+        AccountResponse existing = getAccount(userId, actor);
+        if (!existing.roles().contains("STUDENT")) throw new BadRequestException("Student domains can only be assigned to STUDENT accounts");
+        List<Long> studentDomainIds = request.domainIds() == null ? List.of() : request.domainIds().stream().distinct().sorted().toList();
+        validateStudentDomains(studentDomainIds);
+        deleteStudentDomainAssignments(userId);
+        for (Long studentDomainId : studentDomainIds) insertStudentDomainRow(userId, studentDomainId);
+        audit.record(actor.id(), "STUDENT_DOMAIN_UPDATE", userId, Map.of("domainIds", studentDomainIds));
         return getAccount(userId, actor);
     }
 
@@ -248,7 +270,10 @@ public class AccountAdministrationService {
     private AccountResponse account(long id, String email, String name, String program, boolean active, boolean setupRequired) {
         List<String> roles = jdbc.queryForList("SELECT role FROM user_roles WHERE user_id = ? ORDER BY role", String.class, id);
         List<Long> domainIds = jdbc.queryForList("SELECT domain_id FROM domain_leads WHERE user_id = ? AND start_date <= CURRENT_DATE AND (end_date IS NULL OR end_date >= CURRENT_DATE) ORDER BY domain_id", Long.class, id);
-        return new AccountResponse(id, email, name, program, active, roles, domainIds, setupRequired);
+        List<Long> studentDomainIds = roles.contains("STUDENT")
+                ? jdbc.queryForList("SELECT dm.domain_id FROM domain_members dm JOIN domains d ON d.id = dm.domain_id WHERE dm.user_id = ? AND d.student_assignable = TRUE ORDER BY dm.domain_id", Long.class, id)
+                : List.of();
+        return new AccountResponse(id, email, name, program, active, roles, domainIds, studentDomainIds, setupRequired);
     }
 
     private void assignDomainRow(long userId, long domainId, long actorId) {
@@ -263,6 +288,24 @@ public class AccountAdministrationService {
     private void validateDomains(List<Long> domainIds) {
         for (Long id : domainIds) if (id == null || !Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM domains WHERE id = ?)", Boolean.class, id)))
             throw new BadRequestException("A requested domain does not exist");
+    }
+
+    private void validateStudentDomains(List<Long> studentDomainIds) {
+        for (Long id : studentDomainIds) if (id == null || !Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM domains WHERE id = ? AND student_assignable = TRUE)", Boolean.class, id)))
+            throw new BadRequestException("A requested student domain is not available");
+    }
+
+    private void insertStudentDomainRow(long userId, long domainId) {
+        jdbc.update("INSERT INTO domain_members (domain_id, user_id) VALUES (?, ?) ON CONFLICT (domain_id, user_id) DO NOTHING", domainId, userId);
+    }
+
+    /**
+     * Removes only student-selectable domain memberships so legacy/lead domain
+     * memberships stored in the shared relation are preserved.
+     */
+    private void deleteStudentDomainAssignments(long userId) {
+        jdbc.update("DELETE FROM domain_members dm USING domains d WHERE dm.domain_id = d.id AND dm.user_id = ? AND d.student_assignable = TRUE", userId);
     }
 
     private Set<String> normalizeRoles(Set<String> roles) {
