@@ -85,6 +85,21 @@ SPRING_PROFILES_ACTIVE=prod \
 
 The command independently enforces `prod`, requires a real terminal, rejects localhost/non-Supabase pooler targets and confirmation mismatches, and prompts twice with hidden input. Use a long, unique password (at least 12 characters); do not use the weak password previously proposed for this production administrator. Successful recovery updates the hash and `password_setup_required`, increments `auth_version`, deletes refresh and password-setup tokens, and appends `SUPER_ADMIN_PASSWORD_RECOVERY` audit metadata in one transaction. It prints no password, hash, or token. On failure, inspect operational context without enabling SQL parameter or credential logging.
 
+## Local development recovery for the existing Super Admin
+
+The production recovery command above only accepts an explicit Supabase pooler target, so it cannot be used against the local docker development database (`localhost:5433/tech_kernel`). LocalSuperAdminPasswordRecoveryCommand is the symmetry-preserving local counterpart: it never runs during ordinary startup, requires an explicit opt-in, requires exactly the `dev` profile with a loopback `:5433/tech_kernel` datasource URL, and requires the operator to confirm the exact target. It resolves the single existing `SUPER_ADMIN` account by role (local databases carry demo-seeded roles and may not contain the configured bootstrap email), preserves the account's id/email/name/program/active state and role assignments, BCrypt-hashes the new password using the shared 12–128-character policy, sets `password_setup_required = FALSE`, increments `auth_version`, deletes refresh and password-setup tokens, and writes the same `SUPER_ADMIN_PASSWORD_RECOVERY` audit action in one transaction. It prints no password, hash, or token.
+
+Run from an interactive terminal in `backend/`:
+
+```sh
+KERNEL_LOCAL_SUPER_ADMIN_RECOVERY=true \
+KERNEL_LOCAL_SUPER_ADMIN_RECOVERY_DATABASE_CONFIRMATION='localhost:5433/tech_kernel' \
+./mvnw -Dspring-boot.run.main-class=com.mittechkernel.backend.bootstrap.LocalSuperAdminPasswordRecoveryCommand \
+  spring-boot:run
+```
+
+`127.0.0.1:5433/tech_kernel` is equally accepted when the configured URL uses the loopback IP. This procedure changes only local development data when executed; production safeguards and production data are untouched.
+
 ## Migrations and local commands
 
 Migrations V15 through V17 add password setup state/tokens and audit storage, case-insensitive email uniqueness, and access-token invalidation after password changes. They are additive; do not edit migrations already applied to an environment. Before applying V16, check for duplicate emails ignoring case and resolve them deliberately.

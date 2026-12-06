@@ -23,6 +23,8 @@ export default function AppShell() {
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const current = mainLinks.find((item) => location.pathname === item.to || (item.to !== '/app/dashboard' && location.pathname.startsWith(`${item.to}/`)))
+  const canManageTasks = Boolean(user?.roles.some((role) => ['SUPER_ADMIN', 'CORE_MEMBER', 'DOMAIN_LEAD'].includes(role)))
+  const canManageAccounts = Boolean(user?.roles.some((role) => ['SUPER_ADMIN', 'CORE_MEMBER'].includes(role)))
 
   const logout = async () => {
     await signOut()
@@ -36,8 +38,8 @@ export default function AppShell() {
       <nav className="app-navigation" aria-label="Member navigation">
         {mainLinks.map(({ label, to, icon: Icon }) => <NavLink key={to} to={to} onClick={() => setMenuOpen(false)} className={({ isActive }) => `app-nav-link${isActive ? ' active' : ''}`}><Icon size={17} strokeWidth={1.8} /><span>{label}</span></NavLink>)}
         <Link to="/app/integrations" onClick={() => setMenuOpen(false)} className={`app-nav-link${location.pathname.startsWith('/app/integrations') ? ' active' : ''}`}><span className="app-github-icon">GH</span><span>GitHub</span></Link>
-        {user?.roles.some((role) => ['SUPER_ADMIN', 'CORE_MEMBER', 'DOMAIN_LEAD'].includes(role)) && <NavLink to="/app/manage/tasks" onClick={() => setMenuOpen(false)} className={({ isActive }) => `app-nav-link app-nav-management${isActive ? ' active' : ''}`}><ChevronDown size={17} /><span>Task management</span></NavLink>}
-        {user?.roles.some((role) => ['SUPER_ADMIN', 'CORE_MEMBER'].includes(role)) && <NavLink to="/app/manage/accounts" onClick={() => setMenuOpen(false)} className={({ isActive }) => `app-nav-link app-nav-management${isActive ? ' active' : ''}`}><UserRound size={17} /><span>Account management</span></NavLink>}
+        {canManageTasks && <NavLink to="/app/manage/tasks" onClick={() => setMenuOpen(false)} className={({ isActive }) => `app-nav-link app-nav-management${isActive ? ' active' : ''}`}><ChevronDown size={17} /><span>Task management</span></NavLink>}
+        {canManageAccounts && <NavLink to="/app/manage/accounts" onClick={() => setMenuOpen(false)} className={({ isActive }) => `app-nav-link app-nav-management${isActive ? ' active' : ''}`}><UserRound size={17} /><span>Account management</span></NavLink>}
       </nav>
       <div className="app-sidebar-bottom">
         <Link to="/app/profile" className="app-user-card"><span className="app-avatar">{user?.name.trim().charAt(0).toUpperCase() || 'K'}</span><span className="app-user-copy"><strong>{user?.name ?? 'Member'}</strong><small>{user?.roles[0]?.replaceAll('_', ' ') ?? 'MIT TECH KERNEL'}</small></span><ChevronDown size={15} /></Link>
