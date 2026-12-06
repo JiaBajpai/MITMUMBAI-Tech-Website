@@ -8,18 +8,11 @@ import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 
 import java.time.Instant;
 
 @Entity
-@Table(
-        name = "project_github_repositories",
-        uniqueConstraints = {
-                @UniqueConstraint(name = "uq_project_github_repositories_project", columnNames = "project_id"),
-                @UniqueConstraint(name = "uq_project_github_repositories_github_repo", columnNames = "github_repo_id")
-        }
-)
+@Table(name = "project_github_repositories")
 public class ProjectGitHubRepository {
 
     @Id
@@ -47,11 +40,32 @@ public class ProjectGitHubRepository {
     @Column(nullable = false, length = 20)
     private String visibility;
 
+    @Column(name = "default_branch", length = 255)
+    private String defaultBranch;
+
+    @Column(length = 100)
+    private String language;
+
     @Column(name = "linked_by", nullable = false)
     private Long linkedBy;
 
     @Column(name = "linked_at", nullable = false, updatable = false)
     private Instant linkedAt;
+
+    @Column(name = "unlinked_at")
+    private Instant unlinkedAt;
+
+    @Column(name = "unlinked_by")
+    private Long unlinkedBy;
+
+    @Column(name = "last_synced_at")
+    private Instant lastSyncedAt;
+
+    @Column(name = "sync_status", nullable = false, length = 20)
+    private String syncStatus = "NEVER";
+
+    @Column(name = "sync_error", length = 1000)
+    private String syncError;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -126,6 +140,22 @@ public class ProjectGitHubRepository {
         this.visibility = visibility;
     }
 
+    public String getDefaultBranch() {
+        return defaultBranch;
+    }
+
+    public void setDefaultBranch(String defaultBranch) {
+        this.defaultBranch = defaultBranch;
+    }
+
+    public String getLanguage() {
+        return language;
+    }
+
+    public void setLanguage(String language) {
+        this.language = language;
+    }
+
     public Long getLinkedBy() {
         return linkedBy;
     }
@@ -142,6 +172,46 @@ public class ProjectGitHubRepository {
         this.linkedAt = linkedAt;
     }
 
+    public Instant getUnlinkedAt() {
+        return unlinkedAt;
+    }
+
+    public void setUnlinkedAt(Instant unlinkedAt) {
+        this.unlinkedAt = unlinkedAt;
+    }
+
+    public Long getUnlinkedBy() {
+        return unlinkedBy;
+    }
+
+    public void setUnlinkedBy(Long unlinkedBy) {
+        this.unlinkedBy = unlinkedBy;
+    }
+
+    public Instant getLastSyncedAt() {
+        return lastSyncedAt;
+    }
+
+    public void setLastSyncedAt(Instant lastSyncedAt) {
+        this.lastSyncedAt = lastSyncedAt;
+    }
+
+    public String getSyncStatus() {
+        return syncStatus;
+    }
+
+    public void setSyncStatus(String syncStatus) {
+        this.syncStatus = syncStatus;
+    }
+
+    public String getSyncError() {
+        return syncError;
+    }
+
+    public void setSyncError(String syncError) {
+        this.syncError = syncError;
+    }
+
     public Instant getCreatedAt() {
         return createdAt;
     }
@@ -156,6 +226,10 @@ public class ProjectGitHubRepository {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public boolean isActive() {
+        return unlinkedAt == null;
     }
 
     @PrePersist

@@ -112,7 +112,7 @@ class ProjectGitHubRepositoryApiIntegrationTest {
     @Test
     void nonOwnerCannotLinkRepository() throws Exception {
         String ownerToken = login("student@kernel.ac.in", "Kernel@123");
-        String outsiderToken = login("core@kernel.ac.in", "Kernel@123");
+        String outsiderToken = login("faculty@kernel.ac.in", "Kernel@123");
         connectGithub(ownerToken);
         Long projectId = createProject(ownerToken);
 
@@ -214,7 +214,7 @@ class ProjectGitHubRepositoryApiIntegrationTest {
     @Test
     void nonOwnerCannotUnlinkRepository() throws Exception {
         String ownerToken = login("student@kernel.ac.in", "Kernel@123");
-        String outsiderToken = login("core@kernel.ac.in", "Kernel@123");
+        String outsiderToken = login("faculty@kernel.ac.in", "Kernel@123");
         connectGithub(ownerToken);
         Long projectId = createProject(ownerToken);
 

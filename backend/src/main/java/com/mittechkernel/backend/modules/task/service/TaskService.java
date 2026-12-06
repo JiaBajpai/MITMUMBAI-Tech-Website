@@ -23,6 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -61,24 +62,28 @@ public class TaskService {
     @Transactional(readOnly = true)
     public List<TaskResponse> getTasks(Long sessionId) {
         CurrentUser currentUser = currentUserService.getCurrentUser();
-
+        List<Task> tasks;
         if (currentUser.roles().contains("DOMAIN_LEAD")) {
             Set<Long> assignedDomains = getAssignedDomainIds(currentUser.id());
-            return taskRepository.findAllByOrderByCreatedAtDesc().stream()
-                    .filter(task -> sessionDomainId(task.getSessionId()) != null)
-                    .filter(task -> assignedDomains.contains(sessionDomainId(task.getSessionId())))
-                    .map(TaskResponse::from)
+            List<Task> allTasks = taskRepository.findAllByOrderByCreatedAtDesc();
+            Map<Long, Long> sessionDomains = sessionDomainsByIds(allTasks.stream().map(Task::getSessionId).toList());
+            tasks = allTasks.stream()
+                    .filter(task -> sessionDomains.get(task.getSessionId()) != null)
+                    .filter(task -> assignedDomains.contains(sessionDomains.get(task.getSessionId())))
+                    .toList();
+            return tasks.stream()
+                    .map(task -> TaskResponse.from(task, sessionDomains.get(task.getSessionId())))
                     .toList();
         }
 
         if (sessionId != null) {
-            return taskRepository.findBySessionIdOrderByCreatedAtDesc(sessionId).stream()
-                    .map(TaskResponse::from)
-                    .toList();
+            tasks = taskRepository.findBySessionIdOrderByCreatedAtDesc(sessionId);
+        } else {
+            tasks = taskRepository.findAllByOrderByCreatedAtDesc();
         }
-
-        return taskRepository.findAllByOrderByCreatedAtDesc().stream()
-                .map(TaskResponse::from)
+        Map<Long, Long> sessionDomains = sessionDomainsByIds(tasks.stream().map(Task::getSessionId).toList());
+        return tasks.stream()
+                .map(task -> TaskResponse.from(task, sessionDomains.get(task.getSessionId())))
                 .toList();
     }
 
@@ -93,7 +98,7 @@ public class TaskService {
             throw new ForbiddenException("You do not have access to that task's domain");
         }
 
-        return TaskResponse.from(task);
+        return TaskResponse.from(task, sessionDomainId);
     }
 
     @Transactional
@@ -110,6 +115,7 @@ public class TaskService {
 
         Task task = new Task();
         task.setSessionId(request.sessionId());
+        Long sessionDomainId = sessionDomainId(request.sessionId());
         if (request.projectId() != null) {
             projectService.assertCanAssignTaskToProject(request.projectId(), request.sessionId());
             task.setProjectId(request.projectId());
@@ -120,6 +126,7 @@ public class TaskService {
         task.setVerificationRequired(Boolean.TRUE.equals(request.verificationRequired()));
         if (request.assigneeId() != null) {
             validateAssigneeProgram(request.sessionId(), request.assigneeId());
+            validateAssigneeDomainEligibility(currentUser, sessionDomainId, request.assigneeId());
         }
         task.setAssigneeId(request.assigneeId());
         String requestedStatus = normalizeStatus(request.status(), "OPEN");
@@ -129,7 +136,7 @@ public class TaskService {
         task.setStatus("OPEN");
 
         Task savedTask = taskRepository.save(task);
-        return TaskResponse.from(savedTask);
+        return TaskResponse.from(savedTask, sessionDomainId);
     }
 
     @Transactional
@@ -140,6 +147,9 @@ public class TaskService {
 
         if (!canManageTask(currentUser, task)) {
             throw new ForbiddenException("You are not allowed to update this task");
+        }
+        if (task.getProjectId() != null) {
+            projectService.assertProjectAcceptsMutations(task.getProjectId());
         }
 
         if (request.title() != null && !request.title().isBlank()) {
@@ -160,13 +170,14 @@ public class TaskService {
         }
         if (request.assigneeId() != null) {
             validateAssigneeProgram(task.getSessionId(), request.assigneeId());
+            validateAssigneeDomainEligibility(currentUser, sessionDomainId(task.getSessionId()), request.assigneeId());
             task.setAssigneeId(request.assigneeId());
         }
         if (request.status() != null && !request.status().isBlank()) {
             throw new BadRequestException("Use the task completion and verification endpoints to change task status");
         }
 
-        return TaskResponse.from(taskRepository.save(task));
+        return TaskResponse.from(taskRepository.save(task), sessionDomainId(task.getSessionId()));
     }
 
     @Transactional
@@ -196,6 +207,9 @@ public class TaskService {
         if (!"OPEN".equals(task.getStatus())) {
             throw new BadRequestException("Only OPEN tasks can be completed");
         }
+        if (task.getProjectId() != null) {
+            projectService.assertProjectAcceptsMutations(task.getProjectId());
+        }
 
         task.setStatus("COMPLETED");
         taskRepository.save(task);
@@ -214,7 +228,7 @@ public class TaskService {
                 notes
         );
 
-        return TaskResponse.from(task);
+        return TaskResponse.from(task, sessionDomainId(task.getSessionId()));
     }
 
     @Transactional
@@ -231,10 +245,13 @@ public class TaskService {
         if (!"COMPLETED".equals(task.getStatus())) {
             throw new BadRequestException("Only completed tasks can be verified");
         }
+        if (task.getProjectId() != null) {
+            projectService.assertProjectAcceptsMutations(task.getProjectId());
+        }
 
         if (task.isVerificationRequired()) {
             verifyGitHubBackedTask(task, currentUser);
-            return TaskResponse.from(task);
+            return TaskResponse.from(task, sessionDomainId);
         }
 
         task.setStatus("VERIFIED");
@@ -250,7 +267,7 @@ public class TaskService {
         taskRepository.saveAndFlush(task);
         verifiedCompletionIds.forEach(xpService::awardVerifiedTaskCompletion);
 
-        return TaskResponse.from(task);
+        return TaskResponse.from(task, sessionDomainId(task.getSessionId()));
     }
 
     private void verifyGitHubBackedTask(Task task, CurrentUser verifier) {
@@ -389,6 +406,47 @@ public class TaskService {
         } catch (Exception ex) {
             return null;
         }
+    }
+
+    /** Batched session-domain lookup so list endpoints do not issue one query per task. */
+    private Map<Long, Long> sessionDomainsByIds(List<Long> sessionIds) {
+        if (sessionIds.isEmpty()) {
+            return Map.of();
+        }
+        String inClause = sessionIds.stream().distinct().map(id -> "?").collect(Collectors.joining(", "));
+        return jdbcTemplate.query(
+                "SELECT id, domain_id FROM sessions WHERE id IN (" + inClause + ")",
+                rs -> {
+                    Map<Long, Long> ids = new java.util.LinkedHashMap<>();
+                    while (rs.next()) ids.put(rs.getLong("id"), rs.getLong("domain_id"));
+                    return ids;
+                },
+                sessionIds.stream().distinct().toArray()
+        );
+    }
+
+    /**
+     * A Domain Lead may only assign tasks to members of the session's domain.
+     * Membership comes from the existing domain_members relation; privileged roles
+     * keep their broader program-based validation instead.
+     */
+    private void validateAssigneeDomainEligibility(CurrentUser currentUser, Long sessionDomainId, Long assigneeId) {
+        if (isPrivileged(currentUser) || !currentUser.roles().contains("DOMAIN_LEAD") || sessionDomainId == null) {
+            return;
+        }
+        if (!domainMembersInclude(sessionDomainId, assigneeId)) {
+            throw new BadRequestException("Task assignee must be a member of the session's domain");
+        }
+    }
+
+    private boolean domainMembersInclude(Long domainId, Long userId) {
+        Boolean exists = jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM domain_members WHERE domain_id = ? AND user_id = ?)",
+                Boolean.class,
+                domainId,
+                userId
+        );
+        return Boolean.TRUE.equals(exists);
     }
 
     private String normalizeStatus(String status, String fallback) {

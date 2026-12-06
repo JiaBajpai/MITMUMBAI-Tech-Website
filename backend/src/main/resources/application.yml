@@ -61,6 +61,9 @@ app:
     oauth-token-url: ${GITHUB_OAUTH_TOKEN_URL:https://github.com/login/oauth/access_token}
     api-url: ${GITHUB_API_URL:https://api.github.com}
     token-encryption-key: ${GITHUB_TOKEN_ENCRYPTION_KEY:}
+    sync-ttl-seconds: ${GITHUB_SYNC_TTL_SECONDS:300}
+    scheduled-sync-enabled: ${GITHUB_SCHEDULED_SYNC_ENABLED:false}
+    scheduled-sync-interval-ms: ${GITHUB_SCHEDULED_SYNC_INTERVAL_MS:900000}
 
 server:
   port: ${PORT:8080}

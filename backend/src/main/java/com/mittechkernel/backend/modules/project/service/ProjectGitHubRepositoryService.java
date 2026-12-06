@@ -1,7 +1,6 @@
 package com.mittechkernel.backend.modules.project.service;
 
 import com.mittechkernel.backend.common.exception.BadRequestException;
-import com.mittechkernel.backend.common.exception.ForbiddenException;
 import com.mittechkernel.backend.common.exception.ResourceNotFoundException;
 import com.mittechkernel.backend.common.github.GitHubClient;
 import com.mittechkernel.backend.common.github.GitHubRepository;
@@ -9,65 +8,60 @@ import com.mittechkernel.backend.common.security.CurrentUser;
 import com.mittechkernel.backend.common.security.CurrentUserService;
 import com.mittechkernel.backend.modules.project.dto.GitHubRepositoryRequest;
 import com.mittechkernel.backend.modules.project.dto.GitHubRepositoryResponse;
-import com.mittechkernel.backend.modules.project.entity.Project;
 import com.mittechkernel.backend.modules.project.entity.ProjectGitHubRepository;
-import com.mittechkernel.backend.modules.project.entity.ProjectMember;
 import com.mittechkernel.backend.modules.project.repository.ProjectGitHubRepositoryRepository;
-import com.mittechkernel.backend.modules.project.repository.ProjectMemberRepository;
-import com.mittechkernel.backend.modules.project.repository.ProjectRepository;
-import com.mittechkernel.backend.modules.project.repository.GitHubContributionRepository;
 import com.mittechkernel.backend.modules.user.service.GitHubConnectionService;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ProjectGitHubRepositoryService {
 
-    private final ProjectRepository projectRepository;
-    private final ProjectMemberRepository projectMemberRepository;
     private final ProjectGitHubRepositoryRepository projectGitHubRepositoryRepository;
-    private final GitHubContributionRepository contributionRepository;
     private final CurrentUserService currentUserService;
     private final GitHubConnectionService gitHubConnectionService;
     private final GitHubClient gitHubClient;
+    private final ProjectService projectService;
 
-    public ProjectGitHubRepositoryService(ProjectRepository projectRepository,
-                                         ProjectMemberRepository projectMemberRepository,
-                                         ProjectGitHubRepositoryRepository projectGitHubRepositoryRepository,
-                                         GitHubContributionRepository contributionRepository,
+    public ProjectGitHubRepositoryService(ProjectGitHubRepositoryRepository projectGitHubRepositoryRepository,
                                          CurrentUserService currentUserService,
                                          GitHubConnectionService gitHubConnectionService,
-                                         GitHubClient gitHubClient) {
-        this.projectRepository = projectRepository;
-        this.projectMemberRepository = projectMemberRepository;
+                                         GitHubClient gitHubClient,
+                                         ProjectService projectService) {
         this.projectGitHubRepositoryRepository = projectGitHubRepositoryRepository;
-        this.contributionRepository = contributionRepository;
         this.currentUserService = currentUserService;
         this.gitHubConnectionService = gitHubConnectionService;
         this.gitHubClient = gitHubClient;
+        this.projectService = projectService;
     }
 
     @Transactional(readOnly = true)
     public List<GitHubRepositoryResponse> listAccessibleRepositories() {
         CurrentUser currentUser = currentUserService.getCurrentUser();
         String accessToken = gitHubConnectionService.requireAccessTokenForUser(currentUser.id());
-        return gitHubClient.listAccessibleRepositories(accessToken)
+        List<GitHubRepository> repositories = gitHubClient.listAccessibleRepositories(accessToken);
+        Map<Long, ProjectGitHubRepository> activeLinks = activeLinksByGitHubId(
+                repositories.stream().map(GitHubRepository::id).filter(java.util.Objects::nonNull).toList());
+        return repositories.stream()
+                .map(repository -> GitHubRepositoryResponse.accessible(repository, activeLinks.get(repository.id())))
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<GitHubRepositoryResponse> listLinkedRepositories(Long projectId) {
+        projectService.assertCanViewProject(projectId);
+        return projectGitHubRepositoryRepository.findByProjectIdAndUnlinkedAtIsNullOrderByLinkedAtAsc(projectId)
                 .stream()
-                .map(repository -> new GitHubRepositoryResponse(
-                        null,
-                        null,
-                        repository.id(),
-                        repository.ownerLogin(),
-                        repository.name(),
-                        repository.fullName(),
-                        repository.htmlUrl(),
-                        repository.visibility(),
-                        null,
-                        null
-                ))
+                .map(GitHubRepositoryResponse::from)
                 .toList();
     }
 
@@ -77,25 +71,22 @@ public class ProjectGitHubRepositoryService {
             throw new BadRequestException("A GitHub repository ID is required");
         }
 
+        projectService.assertCanManageProject(projectId);
         CurrentUser currentUser = currentUserService.getCurrentUser();
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
 
-        if (!isProjectOwner(currentUser, project)) {
-            throw new ForbiddenException("Only the project owner may link a GitHub repository");
+        if (projectGitHubRepositoryRepository.existsByProjectIdAndGithubRepoIdAndUnlinkedAtIsNull(
+                projectId, request.githubRepoId())) {
+            throw new BadRequestException("This GitHub repository is already linked to the project");
         }
-
-        if (projectGitHubRepositoryRepository.findByProjectId(projectId).isPresent()) {
-            throw new BadRequestException("This project already has a linked GitHub repository");
-        }
-
-        if (projectGitHubRepositoryRepository.findByGithubRepoId(request.githubRepoId()).isPresent()) {
+        Optional<ProjectGitHubRepository> linkedElsewhere =
+                projectGitHubRepositoryRepository.findByGithubRepoIdAndUnlinkedAtIsNull(request.githubRepoId());
+        if (linkedElsewhere.isPresent()) {
             throw new BadRequestException("This GitHub repository is already linked to another project");
         }
 
         String accessToken = gitHubConnectionService.requireAccessTokenForUser(currentUser.id());
         GitHubRepository repository = gitHubClient.getRepository(accessToken, request.githubRepoId());
-        if (repository == null) {
+        if (repository == null || repository.id() == null || repository.fullName() == null) {
             throw new BadRequestException("The selected GitHub repository is not accessible to the connected GitHub account");
         }
 
@@ -107,85 +98,99 @@ public class ProjectGitHubRepositoryService {
         linked.setFullName(repository.fullName());
         linked.setHtmlUrl(repository.htmlUrl());
         linked.setVisibility(repository.visibility());
+        linked.setDefaultBranch(repository.defaultBranch());
+        linked.setLanguage(repository.language());
         linked.setLinkedBy(currentUser.id());
+        linked.setSyncStatus("NEVER");
 
-        ProjectGitHubRepository saved = projectGitHubRepositoryRepository.save(linked);
-        return GitHubRepositoryResponse.from(saved);
+        try {
+            return GitHubRepositoryResponse.from(projectGitHubRepositoryRepository.save(linked));
+        } catch (DataIntegrityViolationException conflict) {
+            throw new BadRequestException("This GitHub repository is already linked to another project");
+        }
     }
 
+    /**
+     * Legacy singular endpoint. It remains available for clients that have not yet
+     * moved to the multi-repository endpoints, but refuses to guess when a project
+     * has more than one active repository.
+     */
     @Transactional(readOnly = true)
     public GitHubRepositoryResponse getLinkedRepository(Long projectId) {
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
-
-        ensureProjectAccess(project);
-
-        ProjectGitHubRepository linked = projectGitHubRepositoryRepository.findByProjectId(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project GitHub repository", projectId));
-
-        return GitHubRepositoryResponse.from(linked);
+        projectService.assertCanViewProject(projectId);
+        List<ProjectGitHubRepository> linked =
+                projectGitHubRepositoryRepository.findByProjectIdAndUnlinkedAtIsNullOrderByLinkedAtAsc(projectId);
+        if (linked.isEmpty()) {
+            throw new ResourceNotFoundException("Project GitHub repository", projectId);
+        }
+        return GitHubRepositoryResponse.from(linked.getFirst());
     }
 
     @Transactional(readOnly = true)
     public ProjectGitHubRepository requireLinkedRepositoryWithProjectAccess(Long projectId) {
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
-        ensureProjectAccess(project);
-        return projectGitHubRepositoryRepository.findByProjectId(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project GitHub repository", projectId));
+        projectService.assertCanViewProject(projectId);
+        List<ProjectGitHubRepository> linked =
+                projectGitHubRepositoryRepository.findByProjectIdAndUnlinkedAtIsNullOrderByLinkedAtAsc(projectId);
+        if (linked.isEmpty()) {
+            throw new ResourceNotFoundException("Project GitHub repository", projectId);
+        }
+        return linked.getFirst();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ProjectGitHubRepository> requireLinkedRepositoriesWithProjectAccess(Long projectId) {
+        projectService.assertCanViewProject(projectId);
+        List<ProjectGitHubRepository> linked =
+                projectGitHubRepositoryRepository.findByProjectIdAndUnlinkedAtIsNullOrderByLinkedAtAsc(projectId);
+        if (linked.isEmpty()) {
+            throw new ResourceNotFoundException("Project GitHub repository", projectId);
+        }
+        return linked;
+    }
+
+    @Transactional(readOnly = true)
+    public ProjectGitHubRepository requireActiveRepository(Long projectId, Long linkId) {
+        projectService.assertCanViewProject(projectId);
+        return projectGitHubRepositoryRepository.findByIdAndProjectIdAndUnlinkedAtIsNull(linkId, projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Linked GitHub repository", linkId));
     }
 
     @Transactional
     public void unlinkRepository(Long projectId) {
-        CurrentUser currentUser = currentUserService.getCurrentUser();
-        Project project = projectRepository.findById(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
-
-        if (!isProjectOwner(currentUser, project)) {
-            throw new ForbiddenException("Only the project owner may unlink a GitHub repository");
+        projectService.assertCanManageProject(projectId);
+        List<ProjectGitHubRepository> linked =
+                projectGitHubRepositoryRepository.findByProjectIdAndUnlinkedAtIsNullOrderByLinkedAtAsc(projectId);
+        if (linked.isEmpty()) {
+            throw new ResourceNotFoundException("Project GitHub repository", projectId);
         }
-
-        ProjectGitHubRepository linked = projectGitHubRepositoryRepository.findByProjectId(projectId)
-                .orElseThrow(() -> new ResourceNotFoundException("Project GitHub repository", projectId));
-
-        if (contributionRepository.hasVerifiedContributions(linked.getId())) {
-            throw new BadRequestException("A repository with verified contribution history cannot be unlinked");
+        if (linked.size() > 1) {
+            throw new BadRequestException("This project has multiple repositories. Specify which linked repository to unlink.");
         }
-
-        projectGitHubRepositoryRepository.delete(linked);
+        softUnlink(linked.getFirst());
     }
 
-    private void ensureProjectAccess(Project project) {
-        CurrentUser currentUser = currentUserService.getCurrentUser();
-        if (isPrivileged(currentUser)) {
-            return;
-        }
-
-        if (isProjectOwner(currentUser, project)) {
-            return;
-        }
-
-        if (projectMemberRepository.findByProjectIdAndUserId(project.getId(), currentUser.id())
-                .map(member -> "ACTIVE".equalsIgnoreCase(member.getStatus()))
-                .orElse(false)) {
-            return;
-        }
-
-        throw new ForbiddenException("You do not have access to that project repository");
+    @Transactional
+    public void unlinkRepository(Long projectId, Long linkId) {
+        projectService.assertCanManageProject(projectId);
+        ProjectGitHubRepository linked = projectGitHubRepositoryRepository
+                .findByIdAndProjectIdAndUnlinkedAtIsNull(linkId, projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Linked GitHub repository", linkId));
+        softUnlink(linked);
     }
 
-    private boolean isProjectOwner(CurrentUser currentUser, Project project) {
-        if (project.getCreatedBy().equals(currentUser.id())) {
-            return true;
-        }
-
-        return projectMemberRepository.findByProjectIdAndUserId(project.getId(), currentUser.id())
-                .map(ProjectMember::getRole)
-                .map(role -> "OWNER".equalsIgnoreCase(role))
-                .orElse(false);
+    private void softUnlink(ProjectGitHubRepository linked) {
+        linked.setUnlinkedAt(Instant.now());
+        linked.setUnlinkedBy(currentUserService.getCurrentUser().id());
+        linked.setSyncStatus("UNLINKED");
+        projectGitHubRepositoryRepository.save(linked);
     }
 
-    private boolean isPrivileged(CurrentUser currentUser) {
-        return currentUser.roles().contains("SUPER_ADMIN") || currentUser.roles().contains("CORE_MEMBER");
+    private Map<Long, ProjectGitHubRepository> activeLinksByGitHubId(Collection<Long> githubRepoIds) {
+        if (githubRepoIds.isEmpty()) {
+            return Map.of();
+        }
+        return projectGitHubRepositoryRepository.findByGithubRepoIdInAndUnlinkedAtIsNull(githubRepoIds)
+                .stream()
+                .collect(Collectors.toMap(ProjectGitHubRepository::getGithubRepoId, Function.identity()));
     }
 }

@@ -44,7 +44,7 @@ class DefaultGitHubClientTest {
         GitHubProperties properties = properties();
         RestClient.Builder apiBuilder = RestClient.builder().baseUrl(properties.getApiUrl());
         MockRestServiceServer server = MockRestServiceServer.bindTo(apiBuilder).build();
-        server.expect(requestTo("https://api.github.test/user/repos?per_page=100"))
+        server.expect(requestTo("https://api.github.test/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member"))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withStatus(HttpStatus.FORBIDDEN).body("insufficient scope"));
 
@@ -52,7 +52,7 @@ class DefaultGitHubClientTest {
 
         assertThatThrownBy(() -> client.listAccessibleRepositories("opaque-token"))
                 .isInstanceOf(UpstreamServiceException.class)
-                .hasMessageContaining("Confirm the GitHub authorization and organization access policy")
+                .hasMessageContaining("rate limit or repository permission")
                 .hasMessageNotContaining("opaque-token");
         server.verify();
     }

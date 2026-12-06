@@ -8,9 +8,19 @@ public record GitHubContributionResponse(
         String message,
         String url,
         String authorLogin,
+        Long authorGithubId,
         Instant committedAt,
         Long kernelUserId,
+        Long repositoryId,
+        Long githubRepoId,
+        String repositoryFullName,
+        String status,
         boolean verified,
-        Instant verifiedAt
+        Instant verifiedAt,
+        Long verifierId,
+        String verifierName,
+        Instant rejectedAt,
+        String rejectionReason,
+        Instant decidedAt
 ) {
 }

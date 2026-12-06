@@ -1,5 +1,6 @@
 package com.mittechkernel.backend.modules.task;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,12 +44,21 @@ class TaskApiIntegrationTest {
     private PlatformTransactionManager transactionManager;
 
     private MockMvc mockMvc;
+    private Long verificationProjectId;
 
     @BeforeEach
     void setup() {
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
                 .build();
+    }
+
+    @AfterEach
+    void cleanUpVerificationProject() {
+        if (verificationProjectId != null) {
+            jdbcTemplate.update("DELETE FROM projects WHERE id = ?", verificationProjectId);
+            verificationProjectId = null;
+        }
     }
 
     @Test
@@ -90,7 +100,109 @@ class TaskApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(body))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.data.title").value("New API task"));
+                .andExpect(jsonPath("$.data.title").value("New API task"))
+                .andExpect(jsonPath("$.data.domainId").value(jdbcTemplate.queryForObject("SELECT domain_id FROM sessions WHERE id = ?", Long.class, sessionId).intValue()));
+    }
+
+    @Test
+    void leadCannotCreateTaskForSessionInAnotherDomain() throws Exception {
+        Long frontendSessionId = findSessionIdForDomain("Frontend");
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+
+        String body = "{\"sessionId\":" + frontendSessionId + ",\"title\":\"Cross domain task\",\"requirements\":[\"Should fail\"]}";
+
+        mockMvc.perform(post("/api/v1/tasks")
+                        .header("Authorization", "Bearer " + leadToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isForbidden());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tasks WHERE session_id = ? AND title = 'Cross domain task'", Integer.class, frontendSessionId)).isZero();
+    }
+
+    @Test
+    void studentsCannotCreateTasks() throws Exception {
+        Long backendSessionId = findSessionIdForDomain("Backend");
+        String studentToken = login("student@kernel.ac.in", "Kernel@123");
+
+        String body = "{\"sessionId\":" + backendSessionId + ",\"title\":\"Student made task\",\"requirements\":[\"Should fail\"]}";
+
+        mockMvc.perform(post("/api/v1/tasks")
+                        .header("Authorization", "Bearer " + studentToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isForbidden());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tasks WHERE session_id = ? AND title = 'Student made task'", Integer.class, backendSessionId)).isZero();
+    }
+
+    @Test
+    void leadCannotAssignTaskToMemberOutsideTheirDomain() throws Exception {
+        Long backendSessionId = findSessionIdForDomain("Backend");
+        Long backendDomainId = jdbcTemplate.queryForObject("SELECT domain_id FROM sessions WHERE id = ?", Long.class, backendSessionId);
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+        // faculty@kernel.ac.in is an active TECHNICAL member but holds no
+        // domain_members row for the Backend domain, so a lead cannot assign them.
+        Long ineligibleUserId = jdbcTemplate.queryForObject(
+                "SELECT id FROM users u WHERE u.email = 'faculty@kernel.ac.in' AND NOT EXISTS (SELECT 1 FROM domain_members m WHERE m.domain_id = ? AND m.user_id = u.id)",
+                Long.class, backendDomainId);
+
+        String ineligibleBody = "{\"sessionId\":" + backendSessionId + ",\"title\":\"Ineligible assignee\",\"requirements\":[\"Should fail\"],\"assigneeId\":" + ineligibleUserId + "}";
+
+        mockMvc.perform(post("/api/v1/tasks")
+                        .header("Authorization", "Bearer " + leadToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(ineligibleBody))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM tasks WHERE title = 'Ineligible assignee'", Integer.class)).isZero();
+
+        // Rejection also applies when the assignee is changed through an update.
+        Long taskId = createTaskForLead("lead.backend@kernel.ac.in", "Backend", "Reassignment check");
+        mockMvc.perform(patch("/api/v1/tasks/{id}", taskId)
+                        .header("Authorization", "Bearer " + leadToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"assigneeId\":" + ineligibleUserId + "}"))
+                .andExpect(status().isBadRequest());
+        assertThat(jdbcTemplate.queryForObject("SELECT assignee_id FROM tasks WHERE id = ?", Long.class, taskId))
+                .isNotEqualTo(ineligibleUserId);
+    }
+
+    @Test
+    void domainMemberListingExposesEligibleMembersAndEnforcesDomainAccess() throws Exception {
+        Long backendDomainId = jdbcTemplate.queryForObject("SELECT id FROM domains WHERE name = 'Backend'", Long.class);
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+        String response = mockMvc.perform(get("/api/v1/domains/{id}/members", backendDomainId)
+                        .header("Authorization", "Bearer " + leadToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].name").exists())
+                .andExpect(jsonPath("$.data[0].email").exists())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(response).contains("student@kernel.ac.in");
+
+        // Leads of other domains, and students, may not enumerate foreign members.
+        String foreignLeadToken = login("lead.frontend@kernel.ac.in", "Kernel@123");
+        mockMvc.perform(get("/api/v1/domains/{id}/members", backendDomainId)
+                        .header("Authorization", "Bearer " + foreignLeadToken))
+                .andExpect(status().isForbidden());
+        String studentToken = login("student@kernel.ac.in", "Kernel@123");
+        mockMvc.perform(get("/api/v1/domains/{id}/members", backendDomainId)
+                        .header("Authorization", "Bearer " + studentToken))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void leadDomainListingResolvesAssignmentsServerSide() throws Exception {
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+        String response = mockMvc.perform(get("/api/v1/domains/lead")
+                        .header("Authorization", "Bearer " + leadToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(response).contains("Backend");
+
+        String studentToken = login("student@kernel.ac.in", "Kernel@123");
+        String studentResponse = mockMvc.perform(get("/api/v1/domains/lead")
+                        .header("Authorization", "Bearer " + studentToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(studentResponse).doesNotContain("Backend");
     }
 
     @Test
@@ -178,6 +290,7 @@ class TaskApiIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON).content(projectBody))
                 .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
         Long projectId = objectMapper.readTree(projectResponse).path("data").path("id").asLong();
+        verificationProjectId = projectId;
         Long repositoryId = jdbcTemplate.queryForObject("""
                 INSERT INTO project_github_repositories
                     (project_id, github_repo_id, owner_login, repo_name, full_name, html_url, visibility, linked_by)

@@ -1,5 +1,5 @@
 import { apiClient, jsonBody } from './client'
-import type { GitHubContribution, GitHubRepository, Project, ProjectMembership, ProjectRequest } from './types'
+import type { GitHubActivity, GitHubAnalytics, GitHubContribution, GitHubRepository, Project, ProjectMembership, ProjectRequest } from './types'
 
 export interface ProjectFilters { domainId?: number; status?: string; program?: string; q?: string }
 function query(filters: ProjectFilters) {
@@ -21,9 +21,14 @@ export const projectsApi = {
   removeMember: (id: number, userId: number) => apiClient<void>(`/projects/${id}/members/${userId}`, { method: 'DELETE' }),
   leave: (id: number) => apiClient<void>(`/projects/${id}/leave`, { method: 'DELETE' }),
   linkedRepository: (id: number, signal?: AbortSignal) => apiClient<GitHubRepository>(`/projects/${id}/github/repository`, { signal }),
+  linkedRepositories: (id: number, signal?: AbortSignal) => apiClient<GitHubRepository[]>(`/projects/${id}/github/repositories`, { signal }),
   accessibleRepositories: (signal?: AbortSignal) => apiClient<GitHubRepository[]>('/me/github/repositories', { signal }),
-  linkRepository: (id: number, githubRepoId: number) => apiClient<GitHubRepository>(`/projects/${id}/github/repository`, { method: 'POST', body: jsonBody({ githubRepoId }) }),
+  linkRepository: (id: number, githubRepoId: number) => apiClient<GitHubRepository>(`/projects/${id}/github/repositories`, { method: 'POST', body: jsonBody({ githubRepoId }) }),
   unlinkRepository: (id: number) => apiClient<void>(`/projects/${id}/github/repository`, { method: 'DELETE' }),
+  unlinkRepositoryById: (id: number, linkId: number) => apiClient<void>(`/projects/${id}/github/repositories/${linkId}`, { method: 'DELETE' }),
   contributions: (id: number, signal?: AbortSignal) => apiClient<GitHubContribution[]>(`/projects/${id}/github/contributions`, { signal }),
-  verifyContribution: (projectId: number, contributionId: number) => apiClient<GitHubContribution>(`/projects/${projectId}/github/contributions/${contributionId}/verify`, { method: 'POST' }),
+  activity: (id: number, signal?: AbortSignal) => apiClient<GitHubActivity>(`/projects/${id}/github/activity`, { signal }),
+  refreshActivity: (id: number) => apiClient<GitHubActivity>(`/projects/${id}/github/activity/refresh`, { method: 'POST' }),
+  analytics: (id: number, days: number, signal?: AbortSignal) => apiClient<GitHubAnalytics>(`/projects/${id}/github/analytics?days=${days}`, { signal }),
+  refreshAnalytics: (id: number, days: number) => apiClient<GitHubAnalytics>(`/projects/${id}/github/analytics/refresh?days=${days}`, { method: 'POST' }),
 }

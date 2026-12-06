@@ -35,19 +35,45 @@ public class ProjectGitHubRepositoryController {
         return ResponseEntity.ok(ApiResponse.success(projectGitHubRepositoryService.listAccessibleRepositories(), request));
     }
 
+    @GetMapping("/projects/{id}/github/repositories")
+    public ResponseEntity<ApiResponse<List<GitHubRepositoryResponse>>> listLinkedRepositories(
+            @PathVariable("id") Long projectId, HttpServletRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                projectGitHubRepositoryService.listLinkedRepositories(projectId), request));
+    }
+
+    @PostMapping("/projects/{id}/github/repositories")
+    public ResponseEntity<ApiResponse<GitHubRepositoryResponse>> linkAdditionalRepository(
+            @PathVariable("id") Long projectId,
+            @Valid @RequestBody GitHubRepositoryRequest request,
+            HttpServletRequest httpServletRequest) {
+        GitHubRepositoryResponse response = projectGitHubRepositoryService.linkRepository(projectId, request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.success(response, httpServletRequest, HttpStatus.CREATED.value()));
+    }
+
+    @DeleteMapping("/projects/{id}/github/repositories/{linkId}")
+    public ResponseEntity<Void> unlinkAdditionalRepository(@PathVariable("id") Long projectId,
+                                                           @PathVariable Long linkId) {
+        projectGitHubRepositoryService.unlinkRepository(projectId, linkId);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/projects/{id}/github/repository")
-    public ResponseEntity<ApiResponse<GitHubRepositoryResponse>> linkRepository(@PathVariable("id") Long projectId,
-                                                                              @Valid @RequestBody GitHubRepositoryRequest request,
-                                                                              HttpServletRequest httpServletRequest) {
+    public ResponseEntity<ApiResponse<GitHubRepositoryResponse>> linkRepository(
+            @PathVariable("id") Long projectId,
+            @Valid @RequestBody GitHubRepositoryRequest request,
+            HttpServletRequest httpServletRequest) {
         GitHubRepositoryResponse response = projectGitHubRepositoryService.linkRepository(projectId, request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success(response, httpServletRequest, HttpStatus.CREATED.value()));
     }
 
     @GetMapping("/projects/{id}/github/repository")
-    public ResponseEntity<ApiResponse<GitHubRepositoryResponse>> getLinkedRepository(@PathVariable("id") Long projectId,
-                                                                                   HttpServletRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(projectGitHubRepositoryService.getLinkedRepository(projectId), request));
+    public ResponseEntity<ApiResponse<GitHubRepositoryResponse>> getLinkedRepository(
+            @PathVariable("id") Long projectId, HttpServletRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                projectGitHubRepositoryService.getLinkedRepository(projectId), request));
     }
 
     @DeleteMapping("/projects/{id}/github/repository")

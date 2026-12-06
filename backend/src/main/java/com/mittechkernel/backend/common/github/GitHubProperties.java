@@ -13,6 +13,9 @@ public class GitHubProperties {
     private String oauthTokenUrl = "https://github.com/login/oauth/access_token";
     private String apiUrl = "https://api.github.com";
     private String tokenEncryptionKey = "";
+    private long syncTtlSeconds = 300;
+    private boolean scheduledSyncEnabled = false;
+    private long scheduledSyncIntervalMs = 900000;
 
     public String getClientId() {
         return clientId;
@@ -76,5 +79,29 @@ public class GitHubProperties {
 
     public void setTokenEncryptionKey(String tokenEncryptionKey) {
         this.tokenEncryptionKey = tokenEncryptionKey;
+    }
+
+    public long getSyncTtlSeconds() {
+        return syncTtlSeconds;
+    }
+
+    public void setSyncTtlSeconds(long syncTtlSeconds) {
+        this.syncTtlSeconds = syncTtlSeconds;
+    }
+
+    public boolean isScheduledSyncEnabled() {
+        return scheduledSyncEnabled;
+    }
+
+    public void setScheduledSyncEnabled(boolean scheduledSyncEnabled) {
+        this.scheduledSyncEnabled = scheduledSyncEnabled;
+    }
+
+    public long getScheduledSyncIntervalMs() {
+        return scheduledSyncIntervalMs;
+    }
+
+    public void setScheduledSyncIntervalMs(long scheduledSyncIntervalMs) {
+        this.scheduledSyncIntervalMs = scheduledSyncIntervalMs;
     }
 }

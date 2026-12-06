@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
+import { githubApi } from '../../api/github'
 import { profileApi } from '../../api/profile'
 import type { UserProfile } from '../../api/types'
-import { AppButton, ErrorState, LoadingState, PageHeader } from '../../components/app/AppUI'
+import { AppButton, EmptyState, ErrorState, LoadingState, PageHeader, StatusBadge } from '../../components/app/AppUI'
 import { useRemoteData } from '../../hooks/useRemoteData'
 
 type EditableProfile = Pick<UserProfile, 'bio' | 'avatarUrl' | 'githubUrl' | 'linkedinUrl' | 'phone'>
@@ -10,6 +12,8 @@ const empty: EditableProfile = { bio: '', avatarUrl: '', githubUrl: '', linkedin
 export default function ProfilePage() {
   const load = useCallback((signal: AbortSignal) => profileApi.get(signal), [])
   const { data, loading, error, reload } = useRemoteData('my-profile', load)
+  const loadGithub = useCallback((signal: AbortSignal) => githubApi.profile(signal), [])
+  const github = useRemoteData('my-github-profile', loadGithub)
   const [form, setForm] = useState<EditableProfile>(empty)
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -46,5 +50,30 @@ export default function ProfilePage() {
         </form>
       </section>
     </div>}
+    <section className="app-card app-content-section">
+      <div className="app-section-title-row">
+        <h2>GitHub activity</h2>
+        <Link className="app-button secondary" to="/app/integrations">Manage connection</Link>
+      </div>
+      {github.loading && <LoadingState label="Loading GitHub profile" />}
+      {github.error && <ErrorState error={github.error} onRetry={github.reload} />}
+      {github.data && !github.data.connected && <EmptyState title="GitHub is not connected">Connect GitHub to show identity-mapped commits, pull requests and issues here. Only activity matched to your GitHub account is shown.</EmptyState>}
+      {github.data?.connected && github.data && <>
+        <dl className="app-kv">
+          <dt>GitHub username</dt>
+          <dd>{github.data.profileUrl ? <a className="app-inline-link" href={github.data.profileUrl} target="_blank" rel="noreferrer">{github.data.username} ↗</a> : github.data.username || '—'}</dd>
+          <dt>Contributions</dt>
+          <dd>{github.data.totalContributions} total · {github.data.verifiedContributions} verified</dd>
+        </dl>
+        <h3>Projects with mapped contributions</h3>
+        {github.data.projects.length
+          ? <div className="app-table-wrap"><table className="app-table"><thead><tr><th>Project</th><th>Status</th><th>Contributions</th><th>Verified</th></tr></thead><tbody>{github.data.projects.map((project) => <tr key={project.projectId}><td><Link className="app-inline-link" to={`/app/projects/${project.projectId}`}>{project.projectName}</Link></td><td><StatusBadge value={project.projectStatus} /></td><td>{project.contributions}</td><td>{project.verifiedContributions}</td></tr>)}</tbody></table></div>
+          : <p className="app-muted">No linked-repository contributions have been matched to this account yet.</p>}
+        <h3>Recent GitHub activity</h3>
+        {github.data.recentActivity.length
+          ? <div className="app-table-wrap"><table className="app-table"><thead><tr><th>Activity</th><th>Title</th><th>Repository</th><th>When</th></tr></thead><tbody>{github.data.recentActivity.map((item, index) => <tr key={`${item.type}-${item.url}-${index}`}><td><StatusBadge value={item.type} /></td><td><a className="app-inline-link" href={item.url} target="_blank" rel="noreferrer">{item.title}</a></td><td>{item.repositoryFullName}</td><td>{new Date(item.occurredAt).toLocaleString()}</td></tr>)}</tbody></table></div>
+          : <p className="app-muted">No recent activity was found in currently linked repositories.</p>}
+      </>}
+    </section>
   </div>
 }
