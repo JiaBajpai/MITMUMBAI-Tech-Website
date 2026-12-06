@@ -1,5 +1,6 @@
 package com.mittechkernel.backend.modules.project.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -32,6 +33,9 @@ public record ProjectRequest(
         String outcome,
 
         String status,
-        String reviewComment
+        String reviewComment,
+
+        @Valid
+        ProjectTeamRequest team
 ) {
 }

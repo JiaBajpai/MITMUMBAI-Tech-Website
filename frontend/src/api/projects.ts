@@ -1,5 +1,5 @@
 import { apiClient, jsonBody } from './client'
-import type { GitHubActivity, GitHubAnalytics, GitHubContribution, GitHubRepository, Project, ProjectMembership, ProjectRequest } from './types'
+import type { GitHubActivity, GitHubAnalytics, GitHubContribution, GitHubContributionVerification, GitHubRepository, Project, ProjectMembership, ProjectRequest, ProjectTeamRequest } from './types'
 
 export interface ProjectFilters { domainId?: number; status?: string; program?: string; q?: string }
 function query(filters: ProjectFilters) {
@@ -27,6 +27,10 @@ export const projectsApi = {
   unlinkRepository: (id: number) => apiClient<void>(`/projects/${id}/github/repository`, { method: 'DELETE' }),
   unlinkRepositoryById: (id: number, linkId: number) => apiClient<void>(`/projects/${id}/github/repositories/${linkId}`, { method: 'DELETE' }),
   contributions: (id: number, signal?: AbortSignal) => apiClient<GitHubContribution[]>(`/projects/${id}/github/contributions`, { signal }),
+  verifyContribution: (projectId: number, contributionId: number, reason?: string) => apiClient<GitHubContribution>(`/projects/${projectId}/github/contributions/${contributionId}/verify`, { method: 'POST', body: jsonBody({ reason: reason || undefined }) }),
+  rejectContribution: (projectId: number, contributionId: number, reason: string) => apiClient<GitHubContribution>(`/projects/${projectId}/github/contributions/${contributionId}/reject`, { method: 'POST', body: jsonBody({ reason }) }),
+  contributionHistory: (projectId: number, contributionId: number, signal?: AbortSignal) => apiClient<GitHubContributionVerification[]>(`/projects/${projectId}/github/contributions/${contributionId}/history`, { signal }),
+  updateTeam: (id: number, request: ProjectTeamRequest) => apiClient<Project>(`/projects/${id}/team`, { method: 'PUT', body: jsonBody(request) }),
   activity: (id: number, signal?: AbortSignal) => apiClient<GitHubActivity>(`/projects/${id}/github/activity`, { signal }),
   refreshActivity: (id: number) => apiClient<GitHubActivity>(`/projects/${id}/github/activity/refresh`, { method: 'POST' }),
   analytics: (id: number, days: number, signal?: AbortSignal) => apiClient<GitHubAnalytics>(`/projects/${id}/github/analytics?days=${days}`, { signal }),

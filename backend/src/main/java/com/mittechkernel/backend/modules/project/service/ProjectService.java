@@ -5,22 +5,33 @@ import com.mittechkernel.backend.common.exception.ForbiddenException;
 import com.mittechkernel.backend.common.exception.ResourceNotFoundException;
 import com.mittechkernel.backend.common.security.CurrentUser;
 import com.mittechkernel.backend.common.security.CurrentUserService;
+import com.mittechkernel.backend.modules.admin.service.AuditLogWriter;
 import com.mittechkernel.backend.modules.project.dto.ProjectMemberResponse;
+import com.mittechkernel.backend.modules.project.dto.ProjectPermissions;
 import com.mittechkernel.backend.modules.project.dto.ProjectRequest;
 import com.mittechkernel.backend.modules.project.dto.ProjectResponse;
 import com.mittechkernel.backend.modules.project.dto.ProjectReviewRequest;
+import com.mittechkernel.backend.modules.project.dto.ProjectTeamMemberRequest;
+import com.mittechkernel.backend.modules.project.dto.ProjectTeamMemberResponse;
+import com.mittechkernel.backend.modules.project.dto.ProjectTeamRequest;
 import com.mittechkernel.backend.modules.project.entity.Project;
 import com.mittechkernel.backend.modules.project.entity.ProjectMember;
 import com.mittechkernel.backend.modules.project.repository.ProjectMemberRepository;
 import com.mittechkernel.backend.modules.project.repository.ProjectRepository;
+import com.mittechkernel.backend.modules.project.repository.ProjectTeamRepository;
 import com.mittechkernel.backend.security.DomainAuthorizationService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -32,23 +43,30 @@ public class ProjectService {
             "ACTIVE", "PAUSED", "COMPLETED", "ARCHIVED", "REJECTED"
     );
     private static final Set<String> VALID_REVIEW_DECISIONS = Set.of("APPROVE", "REJECT", "CHANGES_REQUESTED", "UNDER_REVIEW");
+    private static final Pattern KERNEL_ID_PATTERN = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
 
     private final ProjectRepository projectRepository;
     private final ProjectMemberRepository projectMemberRepository;
+    private final ProjectTeamRepository projectTeamRepository;
     private final CurrentUserService currentUserService;
     private final DomainAuthorizationService domainAuthorizationService;
     private final JdbcTemplate jdbcTemplate;
+    private final AuditLogWriter auditLogWriter;
 
     public ProjectService(ProjectRepository projectRepository,
                          ProjectMemberRepository projectMemberRepository,
+                         ProjectTeamRepository projectTeamRepository,
                          CurrentUserService currentUserService,
                          DomainAuthorizationService domainAuthorizationService,
-                         JdbcTemplate jdbcTemplate) {
+                         JdbcTemplate jdbcTemplate,
+                         AuditLogWriter auditLogWriter) {
         this.projectRepository = projectRepository;
         this.projectMemberRepository = projectMemberRepository;
+        this.projectTeamRepository = projectTeamRepository;
         this.currentUserService = currentUserService;
         this.domainAuthorizationService = domainAuthorizationService;
         this.jdbcTemplate = jdbcTemplate;
+        this.auditLogWriter = auditLogWriter;
     }
 
     @Transactional(readOnly = true)
@@ -175,6 +193,10 @@ public class ProjectService {
         owner.setReviewedBy(currentUser.id());
         projectMemberRepository.save(owner);
 
+        if (request.team() != null) {
+            saveTeam(savedProject, request.team());
+        }
+
         return toResponse(savedProject);
     }
 
@@ -241,7 +263,21 @@ public class ProjectService {
             project.setReviewComment(request.reviewComment().trim());
         }
 
-        return toResponse(projectRepository.save(project));
+        Project saved = projectRepository.save(project);
+        if (request.team() != null) {
+            assertCanManageTeam(saved);
+            saveTeam(saved, request.team());
+        }
+        return toResponse(saved);
+    }
+
+    @Transactional
+    public ProjectResponse updateTeam(Long projectId, ProjectTeamRequest request) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertCanManageTeam(project);
+        saveTeam(project, request);
+        return toResponse(project);
     }
 
     @Transactional
@@ -355,6 +391,84 @@ public class ProjectService {
         projectMemberRepository.delete(membership);
     }
 
+    private void saveTeam(Project project, ProjectTeamRequest request) {
+        if (request == null || request.teamLeader() == null) {
+            throw new BadRequestException("Exactly one team leader is required");
+        }
+
+        List<TeamMemberInput> inputs = new ArrayList<>();
+        inputs.add(normalizeTeamMember(request.teamLeader(), "LEADER"));
+        for (ProjectTeamMemberRequest member : request.membersOrEmpty()) {
+            inputs.add(normalizeTeamMember(member, "MEMBER"));
+        }
+
+        Set<String> kernelIds = new HashSet<>();
+        Set<Long> userIds = new HashSet<>();
+        for (TeamMemberInput input : inputs) {
+            if (!kernelIds.add(input.kernelId())) {
+                throw new BadRequestException("Duplicate team member Kernel ID: " + input.kernelId());
+            }
+            if (input.userId() != null && !userIds.add(input.userId())) {
+                throw new BadRequestException(
+                        "The same registered account cannot appear more than once in a project team");
+            }
+        }
+
+        TeamMemberInput leader = inputs.getFirst();
+        if (leader.userId() == null) {
+            throw new BadRequestException("Team leader Kernel ID must match an active registered account");
+        }
+
+        List<ProjectTeamRepository.TeamEntry> members = inputs.subList(1, inputs.size()).stream()
+                .map(input -> new ProjectTeamRepository.TeamEntry(
+                        input.userId(), input.fullName(), input.kernelId(), input.role()))
+                .toList();
+        projectTeamRepository.replaceTeam(project.getId(),
+                new ProjectTeamRepository.TeamEntry(
+                        leader.userId(), leader.fullName(), leader.kernelId(), leader.role()),
+                members);
+    }
+
+    private TeamMemberInput normalizeTeamMember(ProjectTeamMemberRequest request, String role) {
+        if (request == null) {
+            throw new BadRequestException("Team member details are required");
+        }
+        if (request.fullName() == null || request.fullName().isBlank()) {
+            throw new BadRequestException("Full name is required for every team member");
+        }
+        if (request.kernelId() == null || request.kernelId().isBlank()) {
+            throw new BadRequestException("Kernel ID is required for every team member");
+        }
+        String fullName = request.fullName().trim();
+        if (fullName.length() > 100) {
+            throw new BadRequestException("Full name must be at most 100 characters");
+        }
+        String kernelId = request.kernelId().trim().toLowerCase(Locale.ROOT);
+        if (!KERNEL_ID_PATTERN.matcher(kernelId).matches()) {
+            throw new BadRequestException("Kernel ID must be a valid email address: " + request.kernelId().trim());
+        }
+
+        Optional<ProjectTeamRepository.RegisteredAccount> account =
+                projectTeamRepository.findAccountByKernelId(kernelId);
+        if (account.isPresent()) {
+            ProjectTeamRepository.RegisteredAccount registered = account.get();
+            if (!registered.active()) {
+                throw new BadRequestException("The registered account for " + kernelId + " is inactive");
+            }
+            if (!registered.name().trim().equalsIgnoreCase(fullName)) {
+                throw new BadRequestException(
+                        "The name entered for " + kernelId + " does not match the registered account");
+            }
+            return new TeamMemberInput(registered.id(), registered.name().trim(), kernelId, role);
+        }
+        if ("LEADER".equals(role)) {
+            throw new BadRequestException("Team leader Kernel ID must match an active registered account");
+        }
+        return new TeamMemberInput(null, fullName, kernelId, role);
+    }
+
+    private record TeamMemberInput(Long userId, String fullName, String kernelId, String role) {}
+
     private void validateProjectRequest(ProjectRequest request) {
         if (request.name() == null || request.name().isBlank()) {
             throw new BadRequestException("Project name is required");
@@ -393,15 +507,135 @@ public class ProjectService {
         return isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId());
     }
 
+    private boolean canVerifyContributions(CurrentUser currentUser, Project project,
+                                           ProjectTeamMemberResponse teamLeader) {
+        if (currentUser.roles().contains("SUPER_ADMIN")) {
+            return true;
+        }
+        if (isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId())) {
+            return true;
+        }
+        return teamLeader != null && currentUser.id().equals(teamLeader.userId());
+    }
+
+    private boolean canManageTeam(CurrentUser currentUser, Project project,
+                                  ProjectTeamMemberResponse teamLeader) {
+        if (currentUser.roles().contains("SUPER_ADMIN")) {
+            return true;
+        }
+        if (currentUser.id().equals(project.getCreatedBy())) {
+            return true;
+        }
+        if (teamLeader != null && currentUser.id().equals(teamLeader.userId())) {
+            return true;
+        }
+        return isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId());
+    }
+
+    private boolean canContribute(CurrentUser currentUser, Project project) {
+        if (isPrivileged(currentUser) || currentUser.id().equals(project.getCreatedBy())) {
+            return true;
+        }
+        if (isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId())) {
+            return true;
+        }
+        return projectMemberRepository.findByProjectIdAndUserId(project.getId(), currentUser.id())
+                .map(member -> "ACTIVE".equalsIgnoreCase(member.getStatus()))
+                .orElse(false);
+    }
+
     @Transactional(readOnly = true)
     public void assertCanReviewProject(Long projectId) {
         CurrentUser currentUser = currentUserService.getCurrentUser();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
         if (!canReviewProject(currentUser, project)) {
+            throw new ForbiddenException("You do not have permission to review this project");
+        }
+    }
+
+    /**
+     * Commit verification is intentionally narrower than project review:
+     * only a Super Admin, a domain-scoped Domain Lead, or the project's
+     * registered team leader may verify or reject commits.
+     */
+    @Transactional(readOnly = true)
+    public void assertCanVerifyContribution(Long projectId) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        ProjectTeamMemberResponse leader = projectTeamRepository.findLeaderByProjectId(projectId).orElse(null);
+        if (!canVerifyContributions(currentUser, project, leader)) {
             throw new ForbiddenException("You do not have permission to verify contributions for this project");
         }
     }
+
+    @Transactional(readOnly = true)
+    public void assertCanManageTeam(Long projectId) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertCanManageTeam(project);
+    }
+
+    private void assertCanManageTeam(Project project) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        ProjectTeamMemberResponse leader = projectTeamRepository.findLeaderByProjectId(project.getId()).orElse(null);
+        if (!canManageTeam(currentUser, project, leader)) {
+            throw new ForbiddenException("You do not have permission to manage this project's team");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public void assertCanViewProject(Long projectId) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        if (isPrivileged(currentUser) || currentUser.id().equals(project.getCreatedBy())) {
+            return;
+        }
+        if (isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId())) {
+            return;
+        }
+        if (projectTeamRepository.isTeamLeader(projectId, currentUser.id())) {
+            return;
+        }
+        boolean activeMember = projectMemberRepository.findByProjectIdAndUserId(projectId, currentUser.id())
+                .map(member -> "ACTIVE".equalsIgnoreCase(member.getStatus()))
+                .orElse(false);
+        if (!activeMember) {
+            throw new ForbiddenException("You do not have access to that project");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public void assertCanManageProject(Long projectId) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        if (!canManageProject(currentUser, project)) {
+            throw new ForbiddenException("You do not have permission to manage this project");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public void assertCanContributeToProject(Long projectId) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        if (isPrivileged(currentUser) || currentUser.id().equals(project.getCreatedBy())) {
+            return;
+        }
+        if (isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId())) {
+            return;
+        }
+        boolean activeMember = projectMemberRepository.findByProjectIdAndUserId(projectId, currentUser.id())
+                .map(member -> "ACTIVE".equalsIgnoreCase(member.getStatus()))
+                .orElse(false);
+        if (!activeMember) {
+            throw new ForbiddenException("You must be an active project member to contribute GitHub activity");
+        }
+    }
+
 
     @Transactional(readOnly = true)
     public void assertUserProgramMatchesProject(Long projectId, Long userId) {
@@ -595,6 +829,27 @@ public class ProjectService {
     }
 
     private ProjectResponse toResponse(Project project) {
-        return ProjectResponse.from(project, projectMemberRepository.findByProjectIdOrderByCreatedAtAsc(project.getId()));
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        List<ProjectMember> members = projectMemberRepository.findByProjectIdOrderByCreatedAtAsc(project.getId());
+        List<ProjectTeamMemberResponse> team = projectTeamRepository.findByProjectId(project.getId());
+        ProjectTeamMemberResponse teamLeader = team.stream()
+                .filter(member -> "LEADER".equals(member.role()))
+                .findFirst()
+                .orElse(null);
+        List<ProjectTeamMemberResponse> teamMembers = team.stream()
+                .filter(member -> "MEMBER".equals(member.role()))
+                .toList();
+        boolean isCreator = currentUser.id().equals(project.getCreatedBy());
+        boolean isTeamLeader = teamLeader != null && currentUser.id().equals(teamLeader.userId());
+        ProjectPermissions permissions = new ProjectPermissions(
+                canManageProject(currentUser, project),
+                canReviewProject(currentUser, project),
+                canVerifyContributions(currentUser, project, teamLeader),
+                canManageTeam(currentUser, project, teamLeader),
+                canContribute(currentUser, project),
+                false,
+                isCreator,
+                isTeamLeader);
+        return ProjectResponse.from(project, members, teamLeader, teamMembers, permissions);
     }
 }

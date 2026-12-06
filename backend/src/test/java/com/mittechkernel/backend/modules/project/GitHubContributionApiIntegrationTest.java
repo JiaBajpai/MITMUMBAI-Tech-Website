@@ -37,10 +37,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = "app.github.token-encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+@SpringBootTest(properties = {
+        "app.github.client-id=integration-client-id",
+        "app.github.client-secret=integration-client-secret",
+        "app.github.token-encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+})
 class GitHubContributionApiIntegrationTest {
 
     private static final String SHA_A = "a".repeat(40);
@@ -199,17 +204,26 @@ class GitHubContributionApiIntegrationTest {
                         .header("Authorization", "Bearer " + leadToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.verified").value(true))
+                .andExpect(jsonPath("$.data.status").value("VERIFIED"))
+                .andExpect(jsonPath("$.data.verifierId").value(leadId.intValue()))
                 .andExpect(jsonPath("$.data.verifiedAt").isNotEmpty());
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT verified_by FROM github_contributions WHERE id = ?", Long.class, contributionId)).isEqualTo(leadId);
         assertThat(jdbcTemplate.queryForObject(
-                "SELECT amount FROM xp_events WHERE source = 'CONTRIBUTION' AND ref_type = 'GITHUB_CONTRIBUTION' AND ref_id = ?",
-                Integer.class, contributionId)).isEqualTo(40);
-        assertThat(xpRepository.awardVerifiedContribution(contributionId)).isFalse();
+                "SELECT count(*) FROM xp_events WHERE source = 'CONTRIBUTION' AND ref_type = 'GITHUB_CONTRIBUTION' AND ref_id = ?",
+                Integer.class, contributionId)).isZero();
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT verification_status FROM github_contributions WHERE id = ?", String.class, contributionId))
+                .isEqualTo("VERIFIED");
         mockMvc.perform(delete("/api/v1/projects/{id}/github/repository", kernelProjectId)
                         .header("Authorization", "Bearer " + leadToken))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isNoContent());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM github_contributions WHERE project_id = ? AND verified = true",
+                Integer.class, kernelProjectId)).isEqualTo(1);
 
+        // Unlinking is soft: re-link the same repository and confirm historical rows survive.
+        linkRepository(leadToken, kernelProjectId, 1234L);
         long leaderboardXpBeforeDisconnect = leaderboardXpFor(studentId, leadToken);
         connectionService.disconnectUser(studentId);
         foundationUserId = createFoundationUser();
@@ -392,6 +406,238 @@ class GitHubContributionApiIntegrationTest {
                 "SELECT count(*) FROM github_contributions WHERE project_id = ?", Integer.class, kernelProjectId)).isZero();
     }
 
+    @Test
+    void teamLeaderCanRejectAndVerifyWithAppendOnlyHistoryAndNoXp() throws Exception {
+        String creatorToken = login("student@kernel.ac.in");
+        connectionService.connectUser(studentId, "student-stub-token",
+                new GitHubIdentity(99L, "kernel-user", null, null, null, null));
+        Long domainId = jdbcTemplate.queryForObject("SELECT id FROM domains WHERE name = 'Frontend'", Long.class);
+        String team = teamJson("Prof. R. Iyer", "faculty@kernel.ac.in",
+                "Outside Contributor", "outside-" + UUID.randomUUID() + "@example.test");
+        JsonNode created = createProjectWithTeam(creatorToken,
+                "Contribution test " + UUID.randomUUID(), domainId, "TECHNICAL", team);
+
+        assertThat(created.path("teamLeader").path("kernelId").asText()).isEqualTo("faculty@kernel.ac.in");
+        assertThat(created.path("teamLeader").path("registered").asBoolean()).isTrue();
+        assertThat(created.path("teamMembers").size()).isEqualTo(1);
+        assertThat(created.path("teamMembers").get(0).path("registered").asBoolean()).isFalse();
+        assertThat(created.path("permissions").path("canManageTeam").asBoolean()).isTrue();
+        assertThat(created.path("permissions").path("canVerifyContributions").asBoolean()).isFalse();
+
+        jdbcTemplate.update("INSERT INTO project_members (project_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, 'MEMBER', 'ACTIVE', now(), now()) ON CONFLICT (project_id, user_id) DO UPDATE SET status = 'ACTIVE'",
+                kernelProjectId, studentId);
+        linkRepository(creatorToken, kernelProjectId, 1234L);
+        retrieve(creatorToken, kernelProjectId);
+        Long contributionId = jdbcTemplate.queryForObject(
+                "SELECT id FROM github_contributions WHERE project_id = ? AND commit_sha = ?",
+                Long.class, kernelProjectId, SHA_A);
+
+        // The creator and a Core Member are not the registered team leader, so they cannot verify.
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + creatorToken))
+                .andExpect(status().isForbidden());
+        String coreToken = login("core@kernel.ac.in");
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + coreToken))
+                .andExpect(status().isForbidden());
+
+        String leaderToken = login("faculty@kernel.ac.in");
+        Long leaderId = currentUserId(leaderToken);
+
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/reject",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + leaderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Missing tests for the change\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("REJECTED"))
+                .andExpect(jsonPath("$.data.verified").value(false))
+                .andExpect(jsonPath("$.data.rejectionReason").value("Missing tests for the change"))
+                .andExpect(jsonPath("$.data.verifierId").value(leaderId.intValue()))
+                .andExpect(jsonPath("$.data.rejectedAt").isNotEmpty());
+
+        // Rejecting the same contribution again is idempotent.
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/reject",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + leaderToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"Missing tests for the change\"}"))
+                .andExpect(status().isOk());
+        assertThat(decisionCount(contributionId)).isEqualTo(1);
+
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + leaderToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("VERIFIED"))
+                .andExpect(jsonPath("$.data.verified").value(true))
+                .andExpect(jsonPath("$.data.verifierId").value(leaderId.intValue()));
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + leaderToken))
+                .andExpect(status().isOk());
+        assertThat(decisionCount(contributionId)).isEqualTo(2);
+
+        String history = mockMvc.perform(get("/api/v1/projects/{projectId}/github/contributions/{contributionId}/history",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + creatorToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        JsonNode decisions = objectMapper.readTree(history).path("data");
+        assertThat(decisions.size()).isEqualTo(2);
+        assertThat(List.of(decisions.get(0).path("decision").asText(), decisions.get(1).path("decision").asText()))
+                .containsExactlyInAnyOrder("REJECTED", "VERIFIED");
+
+        // Verification must never award contribution XP on its own.
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM xp_events WHERE source = 'CONTRIBUTION' AND ref_id = ?",
+                Integer.class, contributionId)).isZero();
+    }
+
+    @Test
+    void teamRegistrationRejectsUnregisteredLeaderNameMismatchAndDuplicates() throws Exception {
+        String token = login("student@kernel.ac.in");
+        Long domainId = jdbcTemplate.queryForObject("SELECT id FROM domains WHERE name = 'Frontend'", Long.class);
+        String base = "Contribution test " + UUID.randomUUID();
+
+        expectProjectCreateBadRequest(token, base + " unregistered", domainId,
+                teamJson("Ghost Leader", "ghost-" + UUID.randomUUID() + "@kernel.ac.in"));
+        expectProjectCreateBadRequest(token, base + " mismatch", domainId,
+                teamJson("Someone Else", "student@kernel.ac.in"));
+        expectProjectCreateBadRequest(token, base + " duplicate", domainId,
+                teamJson("Prof. R. Iyer", "faculty@kernel.ac.in",
+                        "Prof. R. Iyer", "faculty@kernel.ac.in"));
+        expectProjectCreateBadRequest(token, base + " invalid", domainId,
+                teamJson("Prof. R. Iyer", "not-an-email"));
+
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM projects WHERE name LIKE ?", Integer.class, base + "%")).isZero();
+    }
+
+    @Test
+    void legacyProjectWithoutTeamCanBeVerifiedBySuperAdminButNotCreator() throws Exception {
+        String creatorToken = login("student@kernel.ac.in");
+        connectionService.connectUser(studentId, "student-stub-token",
+                new GitHubIdentity(99L, "kernel-user", null, null, null, null));
+        Long domainId = jdbcTemplate.queryForObject("SELECT id FROM domains WHERE name = 'Frontend'", Long.class);
+        createProject(creatorToken, "Contribution test " + UUID.randomUUID(), domainId, "TECHNICAL");
+        jdbcTemplate.update("INSERT INTO project_members (project_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, 'MEMBER', 'ACTIVE', now(), now()) ON CONFLICT (project_id, user_id) DO UPDATE SET status = 'ACTIVE'",
+                kernelProjectId, studentId);
+        linkRepository(creatorToken, kernelProjectId, 1234L);
+        retrieve(creatorToken, kernelProjectId);
+        Long contributionId = jdbcTemplate.queryForObject(
+                "SELECT id FROM github_contributions WHERE project_id = ? AND commit_sha = ?",
+                Long.class, kernelProjectId, SHA_A);
+
+        String project = mockMvc.perform(get("/api/v1/projects/{id}", kernelProjectId)
+                        .header("Authorization", "Bearer " + creatorToken))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(objectMapper.readTree(project).path("data").path("teamLeader").isNull()).isTrue();
+
+        // A legacy project does not invent a leader from the creator.
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + creatorToken))
+                .andExpect(status().isForbidden());
+
+        String adminToken = login("superadmin@kernel.ac.in");
+        Long adminId = currentUserId(adminToken);
+        mockMvc.perform(post("/api/v1/projects/{projectId}/github/contributions/{contributionId}/verify",
+                        kernelProjectId, contributionId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("VERIFIED"))
+                .andExpect(jsonPath("$.data.verifierId").value(adminId.intValue()));
+    }
+
+    @Test
+    void teamEditingIsRestrictedToManagersAndRegisteredLeader() throws Exception {
+        String creatorToken = login("student@kernel.ac.in");
+        Long domainId = jdbcTemplate.queryForObject("SELECT id FROM domains WHERE name = 'Frontend'", Long.class);
+        createProject(creatorToken, "Contribution test " + UUID.randomUUID(), domainId, "TECHNICAL");
+
+        String otherToken = login("faculty@kernel.ac.in");
+        String coreToken = login("core@kernel.ac.in");
+        String leaderTeam = teamJson("Prof. R. Iyer", "faculty@kernel.ac.in",
+                "Outside Contributor", "outside-" + UUID.randomUUID() + "@example.test");
+
+        mockMvc.perform(put("/api/v1/projects/{id}/team", kernelProjectId)
+                        .header("Authorization", "Bearer " + otherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(leaderTeam))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(put("/api/v1/projects/{id}/team", kernelProjectId)
+                        .header("Authorization", "Bearer " + coreToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(leaderTeam))
+                .andExpect(status().isForbidden());
+
+        // The creator may populate the team for a legacy project.
+        mockMvc.perform(put("/api/v1/projects/{id}/team", kernelProjectId)
+                        .header("Authorization", "Bearer " + creatorToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(leaderTeam))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.teamLeader.kernelId").value("faculty@kernel.ac.in"));
+
+        // The registered team leader may subsequently edit the team.
+        String trimmedTeam = teamJson("Prof. R. Iyer", "faculty@kernel.ac.in");
+        mockMvc.perform(put("/api/v1/projects/{id}/team", kernelProjectId)
+                        .header("Authorization", "Bearer " + otherToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(trimmedTeam))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.teamMembers").isEmpty());
+
+        // A Domain Lead scoped to the project domain may also edit the team.
+        String leadToken = login("lead.frontend@kernel.ac.in");
+        mockMvc.perform(put("/api/v1/projects/{id}/team", kernelProjectId)
+                        .header("Authorization", "Bearer " + leadToken)
+                        .contentType(MediaType.APPLICATION_JSON).content(trimmedTeam))
+                .andExpect(status().isOk());
+    }
+
+    private String teamJson(String leaderName, String leaderKernelId, String... memberPairs) {
+        StringBuilder members = new StringBuilder("[");
+        for (int index = 0; index < memberPairs.length; index += 2) {
+            if (index > 0) {
+                members.append(',');
+            }
+            members.append("{\"fullName\":\"").append(memberPairs[index])
+                    .append("\",\"kernelId\":\"").append(memberPairs[index + 1]).append("\"}");
+        }
+        members.append(']');
+        return "{\"teamLeader\":{\"fullName\":\"" + leaderName + "\",\"kernelId\":\""
+                + leaderKernelId + "\"},\"teamMembers\":" + members + "}";
+    }
+
+    private JsonNode createProjectWithTeam(String token, String name, Long domainId, String program,
+                                           String team) throws Exception {
+        String body = "{\"name\":\"" + name + "\",\"domainId\":" + domainId
+                + ",\"program\":\"" + program + "\",\"problem\":\"test\",\"solution\":\"test\","
+                + "\"technologies\":[\"Java\"],\"requiredSkills\":[\"Spring\"],\"expectedMembers\":2,"
+                + "\"team\":" + team + "}";
+        String created = mockMvc.perform(post("/api/v1/projects").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        JsonNode data = objectMapper.readTree(created).path("data");
+        kernelProjectId = data.path("id").asLong();
+        return data;
+    }
+
+    private void expectProjectCreateBadRequest(String token, String name, Long domainId, String team) throws Exception {
+        String body = "{\"name\":\"" + name + "\",\"domainId\":" + domainId
+                + ",\"program\":\"TECHNICAL\",\"problem\":\"test\",\"solution\":\"test\","
+                + "\"technologies\":[\"Java\"],\"requiredSkills\":[\"Spring\"],\"expectedMembers\":2,"
+                + "\"team\":" + team + "}";
+        mockMvc.perform(post("/api/v1/projects").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+    }
+
+    private int decisionCount(Long contributionId) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM github_contribution_verification_decisions WHERE contribution_id = ?",
+                Integer.class, contributionId);
+    }
+
     private String connectAndLink(Long repositoryId) throws Exception {
         String token = login("student@kernel.ac.in");
         connectionService.connectUser(studentId, "stub-access-token",
@@ -439,6 +685,15 @@ class GitHubContributionApiIntegrationTest {
 
     private Long createProject(String token) throws Exception {
         return createProject(token, "TECHNICAL");
+    }
+
+    private Long createProject(String token, String name, Long domainId, String program) throws Exception {
+        String created = mockMvc.perform(post("/api/v1/projects").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON).content(projectBody(name, domainId, program)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        Long id = objectMapper.readTree(created).path("data").path("id").asLong();
+        kernelProjectId = id;
+        return id;
     }
 
     private Long createProject(String token, String program) throws Exception {

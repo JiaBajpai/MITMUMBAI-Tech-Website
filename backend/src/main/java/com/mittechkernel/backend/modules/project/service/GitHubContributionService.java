@@ -1,17 +1,15 @@
 package com.mittechkernel.backend.modules.project.service;
 
-import com.mittechkernel.backend.common.github.GitHubClient;
-import com.mittechkernel.backend.common.github.GitHubCommit;
-import com.mittechkernel.backend.common.exception.UpstreamServiceException;
 import com.mittechkernel.backend.common.exception.BadRequestException;
+import com.mittechkernel.backend.common.exception.ConflictException;
 import com.mittechkernel.backend.common.exception.ForbiddenException;
 import com.mittechkernel.backend.common.exception.ResourceNotFoundException;
+import com.mittechkernel.backend.common.exception.UpstreamServiceException;
 import com.mittechkernel.backend.common.security.CurrentUserService;
 import com.mittechkernel.backend.modules.project.dto.GitHubContributionResponse;
+import com.mittechkernel.backend.modules.project.dto.GitHubContributionVerificationResponse;
 import com.mittechkernel.backend.modules.project.entity.ProjectGitHubRepository;
 import com.mittechkernel.backend.modules.project.repository.GitHubContributionRepository;
-import com.mittechkernel.backend.modules.user.service.GitHubConnectionService;
-import com.mittechkernel.backend.modules.gamification.XpService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,69 +19,140 @@ import java.util.List;
 public class GitHubContributionService {
 
     private final ProjectGitHubRepositoryService projectRepositoryService;
-    private final GitHubConnectionService connectionService;
-    private final GitHubClient gitHubClient;
     private final GitHubContributionRepository contributionRepository;
+    private final GitHubSyncService syncService;
     private final ProjectService projectService;
     private final CurrentUserService currentUserService;
-    private final XpService xpService;
 
     public GitHubContributionService(ProjectGitHubRepositoryService projectRepositoryService,
-                                     GitHubConnectionService connectionService,
-                                     GitHubClient gitHubClient,
                                      GitHubContributionRepository contributionRepository,
+                                     GitHubSyncService syncService,
                                      ProjectService projectService,
-                                     CurrentUserService currentUserService,
-                                     XpService xpService) {
+                                     CurrentUserService currentUserService) {
         this.projectRepositoryService = projectRepositoryService;
-        this.connectionService = connectionService;
-        this.gitHubClient = gitHubClient;
         this.contributionRepository = contributionRepository;
+        this.syncService = syncService;
         this.projectService = projectService;
         this.currentUserService = currentUserService;
-        this.xpService = xpService;
     }
 
     @Transactional
     public List<GitHubContributionResponse> syncAndList(Long projectId) {
         ProjectGitHubRepository repository = projectRepositoryService
                 .requireLinkedRepositoryWithProjectAccess(projectId);
-        String accessToken = connectionService.requireAccessTokenForUser(repository.getLinkedBy());
-        List<GitHubCommit> commits;
-        try {
-            commits = gitHubClient.listCommits(accessToken, repository.getOwnerLogin(), repository.getRepoName());
-        } catch (RuntimeException ex) {
-            throw new UpstreamServiceException("GitHub commit retrieval failed");
-        }
-        for (GitHubCommit commit : commits) {
-            Long kernelUserId = contributionRepository.resolveKernelUser(commit.authorId());
-            contributionRepository.upsert(projectId, repository.getId(), commit, kernelUserId);
+        long cached = contributionRepository.countByProjectId(projectId);
+        if (!syncService.isFresh(repository)) {
+            GitHubSyncService.SyncResult result = syncService.syncProject(projectId, false, "CONTRIBUTIONS");
+            if (result.error() != null && cached == 0) {
+                if (result.error() instanceof ForbiddenException forbidden) {
+                    throw forbidden;
+                }
+                throw new UpstreamServiceException("GitHub commit retrieval failed");
+            }
         }
         return contributionRepository.findByProjectId(projectId);
     }
 
     @Transactional
-    public GitHubContributionResponse verify(Long projectId, Long contributionId) {
-        projectService.assertCanReviewProject(projectId);
-        ProjectGitHubRepository linked = projectRepositoryService.requireLinkedRepositoryWithProjectAccess(projectId);
+    public GitHubContributionResponse verify(Long projectId, Long contributionId, String reason) {
+        projectService.assertCanVerifyContribution(projectId);
+        GitHubContributionRepository.ContributionForVerification contribution =
+                requireContribution(projectId, contributionId);
+        validateContributionAuthor(projectId, contribution);
+
+        if (isVerified(contribution)) {
+            return response(contributionId);
+        }
+
+        Long verifierId = currentUserService.getCurrentUser().id();
+        int updated = contributionRepository.markVerified(contributionId, verifierId);
+        if (updated != 1) {
+            GitHubContributionRepository.ContributionForVerification current =
+                    requireContribution(projectId, contributionId);
+            if (isVerified(current)) {
+                return response(contributionId);
+            }
+            throw new ConflictException("The contribution changed while it was being verified. Refresh and try again.");
+        }
+
+        contributionRepository.recordDecision(contributionId, projectId, contribution.repositoryId(),
+                contribution.sha(), "VERIFIED", blankToNull(reason), verifierId);
+        return response(contributionId);
+    }
+
+    @Transactional
+    public GitHubContributionResponse reject(Long projectId, Long contributionId, String reason) {
+        projectService.assertCanVerifyContribution(projectId);
+        if (reason == null || reason.isBlank()) {
+            throw new BadRequestException("A rejection reason is required");
+        }
+        String rejectionReason = reason.trim();
+        if (rejectionReason.length() > 2000) {
+            throw new BadRequestException("Rejection reason must be at most 2000 characters");
+        }
+
+        GitHubContributionRepository.ContributionForVerification contribution =
+                requireContribution(projectId, contributionId);
+        if (isVerified(contribution)) {
+            throw new ConflictException("A verified contribution cannot be rejected");
+        }
+        if ("REJECTED".equals(contribution.status())) {
+            return response(contributionId);
+        }
+
+        Long verifierId = currentUserService.getCurrentUser().id();
+        int updated = contributionRepository.markRejected(contributionId, verifierId, rejectionReason);
+        if (updated != 1) {
+            GitHubContributionRepository.ContributionForVerification current =
+                    requireContribution(projectId, contributionId);
+            if ("REJECTED".equals(current.status())) {
+                return response(contributionId);
+            }
+            if (isVerified(current)) {
+                throw new ConflictException("A verified contribution cannot be rejected");
+            }
+            throw new ConflictException("The contribution changed while it was being rejected. Refresh and try again.");
+        }
+
+        contributionRepository.recordDecision(contributionId, projectId, contribution.repositoryId(),
+                contribution.sha(), "REJECTED", rejectionReason, verifierId);
+        return response(contributionId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<GitHubContributionVerificationResponse> history(Long projectId, Long contributionId) {
+        projectService.assertCanViewProject(projectId);
+        GitHubContributionRepository.ContributionForVerification contribution =
+                requireContribution(projectId, contributionId);
+        return contributionRepository.findDecisionHistory(contribution.id());
+    }
+
+    private GitHubContributionRepository.ContributionForVerification requireContribution(
+            Long projectId, Long contributionId) {
+        List<ProjectGitHubRepository> linked = projectRepositoryService
+                .requireLinkedRepositoriesWithProjectAccess(projectId);
         GitHubContributionRepository.ContributionForVerification contribution = contributionRepository
                 .findForVerification(contributionId)
                 .orElseThrow(() -> new ResourceNotFoundException("GitHub contribution", contributionId));
-        if (!projectId.equals(contribution.projectId()) || !linked.getId().equals(contribution.repositoryId())) {
+        boolean belongsToActiveLink = linked.stream()
+                .anyMatch(link -> link.getId().equals(contribution.repositoryId()));
+        if (!projectId.equals(contribution.projectId()) || !belongsToActiveLink) {
             throw new BadRequestException("Contribution does not belong to this project's linked repository");
         }
-        validateContributionAuthor(projectId, contribution);
-        if (contribution.verified()) {
-            throw new BadRequestException("Contribution has already been verified");
-        }
-        int updated = contributionRepository.markVerified(contributionId, currentUserService.getCurrentUser().id());
-        if (updated != 1) {
-            throw new BadRequestException("Contribution has already been verified");
-        }
-        xpService.awardVerifiedContribution(contributionId);
-        return contributionRepository.findByProjectId(projectId).stream()
-                .filter(item -> item.id().equals(contributionId)).findFirst()
+        return contribution;
+    }
+
+    private boolean isVerified(GitHubContributionRepository.ContributionForVerification contribution) {
+        return contribution.verified() || "VERIFIED".equals(contribution.status());
+    }
+
+    private GitHubContributionResponse response(Long contributionId) {
+        return contributionRepository.findById(contributionId)
                 .orElseThrow(() -> new ResourceNotFoundException("GitHub contribution", contributionId));
+    }
+
+    private String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     public void validateContributionAuthor(Long projectId,

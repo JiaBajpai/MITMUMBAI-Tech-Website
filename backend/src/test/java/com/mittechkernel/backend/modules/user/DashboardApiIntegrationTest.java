@@ -200,12 +200,13 @@ class DashboardApiIntegrationTest {
         jdbc.update("""
                 INSERT INTO github_contributions (project_id, project_github_repository_id, user_id,
                     github_author_id, github_author_login, commit_sha, commit_url, commit_message,
-                    committed_at, verified, verified_by, verified_at)
+                    committed_at, verified, verified_by, verified_at, verification_status)
                 VALUES (?, ?, ?, ?, 'dashboard-test-user', ?, ?, 'dashboard test commit', now(), ?, ?,
-                    CASE WHEN ? THEN now() ELSE NULL END)
+                    CASE WHEN ? THEN now() ELSE NULL END,
+                    CASE WHEN ? THEN 'VERIFIED' ELSE 'PENDING' END)
                 """, projectId, repositoryId, userId, githubId, sha,
                 "https://github.com/kernel-test/dashboard-test/commit/" + sha,
-                verified, verifierId, verified);
+                verified, verifierId, verified, verified);
     }
 
     private void createAttendance() {

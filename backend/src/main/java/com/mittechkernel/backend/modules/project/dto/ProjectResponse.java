@@ -24,9 +24,15 @@ public record ProjectResponse(
         String reviewComment,
         Instant createdAt,
         Instant updatedAt,
-        List<ProjectMemberResponse> members
+        List<ProjectMemberResponse> members,
+        ProjectTeamMemberResponse teamLeader,
+        List<ProjectTeamMemberResponse> teamMembers,
+        ProjectPermissions permissions
 ) {
-    public static ProjectResponse from(Project project, List<ProjectMember> members) {
+    public static ProjectResponse from(Project project, List<ProjectMember> members,
+                                       ProjectTeamMemberResponse teamLeader,
+                                       List<ProjectTeamMemberResponse> teamMembers,
+                                       ProjectPermissions permissions) {
         return new ProjectResponse(
                 project.getId(),
                 project.getName(),
@@ -44,7 +50,10 @@ public record ProjectResponse(
                 project.getReviewComment(),
                 project.getCreatedAt(),
                 project.getUpdatedAt(),
-                members == null ? List.of() : members.stream().map(ProjectMemberResponse::from).toList()
+                members == null ? List.of() : members.stream().map(ProjectMemberResponse::from).toList(),
+                teamLeader,
+                teamMembers == null ? List.of() : teamMembers,
+                permissions
         );
     }
 }

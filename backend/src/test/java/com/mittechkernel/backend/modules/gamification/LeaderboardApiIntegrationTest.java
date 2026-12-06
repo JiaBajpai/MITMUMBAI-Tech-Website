@@ -241,8 +241,8 @@ class LeaderboardApiIntegrationTest {
         long contributionId = jdbc.queryForObject("""
                 INSERT INTO github_contributions (project_id, project_github_repository_id, user_id,
                     github_author_id, github_author_login, commit_sha, commit_url, commit_message,
-                    committed_at, verified, verified_by, verified_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'verified leaderboard test', now(), TRUE, ?, now()) RETURNING id
+                    committed_at, verified, verified_by, verified_at, verification_status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'verified leaderboard test', now(), TRUE, ?, now(), 'VERIFIED') RETURNING id
                 """, Long.class, projectId, repoId, userId, githubId, "leaderboard-" + key, sha,
                 "https://github.com/test-owner/" + key + "/commit/" + sha, verifier);
         xp(userId, amount, "CONTRIBUTION", "GITHUB_CONTRIBUTION", contributionId);

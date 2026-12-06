@@ -33,7 +33,8 @@ class ProductionFlywayMigrationBundleTest {
             "V18__remove_faculty_and_add_student_domains.sql",
             "V19__github_multi_repository_support.sql",
             "V20__github_activity_pr_links_and_audit.sql",
-            "V21__github_activity_per_link_external_ids.sql"
+            "V21__github_activity_per_link_external_ids.sql",
+            "V22__project_team_and_contribution_verification_workflow.sql"
     );
 
     @Test

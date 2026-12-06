@@ -17,7 +17,7 @@ class EmptyCollectionApiResponseTest {
 
     @Test
     void emptyProjectsReturnSuccessfulEmptyCollection() {
-        ProjectService service = new ProjectService(null, null, null, null, null) {
+        ProjectService service = new ProjectService(null, null, null, null, null, null, null) {
             @Override
             public List<com.mittechkernel.backend.modules.project.dto.ProjectResponse> getProjects(
                     Long domainId, String status, String program, String query) {
