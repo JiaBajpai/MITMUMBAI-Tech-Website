@@ -85,6 +85,17 @@ class GitHubFoundationIntegrationTest {
     }
 
     @Test
+    void callbackErrorDispatchIsNotMaskedAsAnAuthenticationFailure() throws Exception {
+        mockMvc.perform(get("/error").with(request -> {
+                    request.setDispatcherType(jakarta.servlet.DispatcherType.ERROR);
+                    return request;
+                }))
+                .andExpect(result -> assertThat(result.getResponse().getStatus())
+                        .as("an error dispatch must never be rewritten to 401 /error")
+                        .isNotEqualTo(401));
+    }
+
+    @Test
     void githubCredentialsAreNeverExposedInResponses() throws Exception {
         String token = login("student@kernel.ac.in", "Kernel@123");
 

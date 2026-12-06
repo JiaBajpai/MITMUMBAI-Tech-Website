@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ExternalLink, GitBranch, Link2Off } from 'lucide-react'
 import { githubApi } from '../../api/github'
 import { projectsApi } from '../../api/projects'
@@ -16,6 +16,24 @@ export default function IntegrationsPage() {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const reloadStatus = status.reload
+  const reloadRepositories = repositories.reload
+  const callbackOrigin = useRef<string | null>(null)
+
+  useEffect(() => {
+    function onOAuthMessage(event: MessageEvent) {
+      // The popup is served by the backend callback origin, so compare against that
+      // exact origin (taken from the server-issued redirect_uri), not the app origin.
+      if (!callbackOrigin.current || event.origin !== callbackOrigin.current) return
+      if (event.data?.type !== 'kernel:github-oauth') return
+      if (event.data.status === 'success') setMessage('GitHub was connected. The status has been refreshed.')
+      else setError('GitHub could not be connected. Review the result in the authorization window.')
+      reloadStatus()
+      reloadRepositories()
+    }
+    window.addEventListener('message', onOAuthMessage)
+    return () => window.removeEventListener('message', onOAuthMessage)
+  }, [reloadRepositories, reloadStatus])
 
   async function connect() {
     const popup = window.open('about:blank', '_blank')
@@ -25,9 +43,13 @@ export default function IntegrationsPage() {
       const result = await githubApi.connect()
       const authorizationUrl = new URL(result.authorizationUrl)
       if (authorizationUrl.protocol !== 'https:' || authorizationUrl.hostname !== 'github.com') throw new Error('The server returned an unexpected GitHub authorization URL.')
-      popup.opener = null
+      const redirectUri = authorizationUrl.searchParams.get('redirect_uri')
+      if (!redirectUri) throw new Error('The server returned an authorization URL without a callback.')
+      const redirect = new URL(redirectUri)
+      if (redirect.protocol !== 'http:' && redirect.protocol !== 'https:') throw new Error('The server returned an invalid GitHub callback URL.')
+      callbackOrigin.current = redirect.origin
       popup.location.replace(authorizationUrl.toString())
-      setMessage('Complete authorization in the new tab, then refresh connection status here.')
+      setMessage('Complete authorization in the new tab. This page will refresh when it finishes.')
     } catch (cause) { popup.close(); setError(cause instanceof Error ? cause.message : 'GitHub connection could not be started.') }
     finally { setBusy(false) }
   }

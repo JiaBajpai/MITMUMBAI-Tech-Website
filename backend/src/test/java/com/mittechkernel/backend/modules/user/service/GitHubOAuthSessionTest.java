@@ -59,6 +59,25 @@ class GitHubOAuthSessionTest {
     }
 
     @Test
+    void logoutAndDifferentLoginKeepEachOAuthStateBoundToItsInitiatingUser() {
+        HttpSession session = new MockHttpSession();
+        authenticate(7L);
+        var superAdminFlow = service.initiateConnection(session);
+
+        // Simulate the app changing accounts in the same browser without depending on
+        // servlet-session authentication (the app authenticates each request by JWT).
+        SecurityContextHolder.clearContext();
+        authenticate(42L);
+        var janeFlow = service.initiateConnection(session);
+
+        @SuppressWarnings("unchecked")
+        Map<String, GitHubConnectionService.PendingConnection> pending =
+                (Map<String, GitHubConnectionService.PendingConnection>) session.getAttribute("GITHUB_PENDING_CONNECTIONS");
+        assertThat(pending.get(superAdminFlow.state()).userId()).isEqualTo(7L);
+        assertThat(pending.get(janeFlow.state()).userId()).isEqualTo(42L);
+    }
+
+    @Test
     void expiredPendingStatesAreRejectedAndRemoved() {
         authenticate(42L);
         HttpSession session = new MockHttpSession();

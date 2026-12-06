@@ -2,6 +2,7 @@ package com.mittechkernel.backend.modules.user.service;
 
 import com.mittechkernel.backend.common.exception.BadRequestException;
 import com.mittechkernel.backend.common.exception.ForbiddenException;
+import com.mittechkernel.backend.common.exception.ConflictException;
 import com.mittechkernel.backend.common.exception.ServiceUnavailableException;
 import com.mittechkernel.backend.common.github.GitHubClient;
 import com.mittechkernel.backend.common.github.GitHubTokenCipher;
@@ -15,6 +16,7 @@ import com.mittechkernel.backend.modules.user.dto.GitHubConnectionStatusResponse
 import jakarta.servlet.http.HttpSession;
 import org.springframework.stereotype.Service;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -178,15 +180,24 @@ public class GitHubConnectionService {
         if (userId == null || identity == null || identity.id() == null || identity.login() == null || identity.login().isBlank()) {
             throw new BadRequestException("GitHub account identity is incomplete");
         }
+        Long existingOwner = jdbcTemplate.query("SELECT user_id FROM github_identities WHERE github_user_id = ?",
+                rs -> rs.next() ? rs.getLong("user_id") : null, identity.id());
+        if (existingOwner != null && !existingOwner.equals(userId)) {
+            throw new ConflictException("This GitHub account is already connected to another MIT TECH KERNEL account. Disconnect it there before connecting it here.");
+        }
         GitHubTokenCipher.EncryptedToken encrypted = tokenCipher.encrypt(accessToken);
-        jdbcTemplate.update("""
-                INSERT INTO github_identities (user_id, github_user_id, github_login, connected_at, updated_at)
-                VALUES (?, ?, ?, now(), now())
-                ON CONFLICT (user_id) DO UPDATE SET
-                    github_user_id = EXCLUDED.github_user_id,
-                    github_login = EXCLUDED.github_login,
-                    updated_at = now()
-                """, userId, identity.id(), identity.login());
+        try {
+            jdbcTemplate.update("""
+                    INSERT INTO github_identities (user_id, github_user_id, github_login, connected_at, updated_at)
+                    VALUES (?, ?, ?, now(), now())
+                    ON CONFLICT (user_id) DO UPDATE SET
+                        github_user_id = EXCLUDED.github_user_id,
+                        github_login = EXCLUDED.github_login,
+                        updated_at = now()
+                    """, userId, identity.id(), identity.login());
+        } catch (DataIntegrityViolationException conflict) {
+            throw new ConflictException("This GitHub account is already connected to another MIT TECH KERNEL account. Disconnect it there before connecting it here.");
+        }
         jdbcTemplate.update("""
                 INSERT INTO github_credentials (user_id, access_token_ciphertext, encryption_key_version, created_at, updated_at)
                 VALUES (?, ?, ?, now(), now())

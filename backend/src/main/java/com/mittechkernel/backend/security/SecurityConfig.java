@@ -1,6 +1,7 @@
 package com.mittechkernel.backend.security;
 
 import com.mittechkernel.backend.modules.auth.service.AuthUserDetailsService;
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -37,6 +38,9 @@ public class SecurityConfig {
             .cors(cors -> cors.configurationSource(corsConfigurationSource))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
+                // Let the container render the real error page for requests that are
+                // already authorized/permitAll instead of masking it as a 401 on /error.
+                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers(
                     "/actuator/health",
                     "/actuator/health/**",
