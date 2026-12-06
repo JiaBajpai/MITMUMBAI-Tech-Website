@@ -83,6 +83,24 @@ public class ProjectController {
         return ResponseEntity.ok(ApiResponse.success(projectService.reviewProject(id, request), httpServletRequest));
     }
 
+    /**
+     * Removes a project by archiving it. The project row and all of its
+     * historical records are preserved; the project disappears from active
+     * listings and becomes read-only until an authorized administrator
+     * restores it.
+     */
+    @DeleteMapping("/projects/{id}")
+    public ResponseEntity<Void> archiveProject(@PathVariable Long id) {
+        projectService.archiveProject(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/projects/{id}/restore")
+    public ResponseEntity<ApiResponse<ProjectResponse>> restoreProject(@PathVariable Long id,
+                                                                      HttpServletRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(projectService.restoreProject(id), request));
+    }
+
     @PutMapping("/projects/{id}/team")
     public ResponseEntity<ApiResponse<ProjectResponse>> updateTeam(@PathVariable Long id,
                                                                  @Valid @RequestBody ProjectTeamRequest request,

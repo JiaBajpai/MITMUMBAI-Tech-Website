@@ -77,6 +77,15 @@ public class ProjectService {
 
         List<Project> projects = projectRepository.findAllByOrderByCreatedAtDesc();
 
+        // Archived projects are hidden from normal listings. An explicit status
+        // filter (for example status=ARCHIVED) is the supported way for
+        // administrators to review them.
+        if (normalizedStatus == null) {
+            projects = projects.stream()
+                    .filter(project -> !isArchived(project))
+                    .toList();
+        }
+
         if (isDomainLead(currentUser)) {
             Set<Long> assignedDomainIds = getAssignedDomainIds(currentUser.id());
             if (assignedDomainIds.isEmpty()) {
@@ -213,6 +222,7 @@ public class ProjectService {
         if (!canManageProject(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to update this project");
         }
+        assertNotArchived(project, "update");
 
         if (request.name() != null && !request.name().isBlank()) {
             project.setName(request.name().trim());
@@ -257,6 +267,12 @@ public class ProjectService {
             if (reviewerDecision && !canReviewProject(currentUser, project)) {
                 throw new ForbiddenException("Project approval and review decisions require a project reviewer");
             }
+            if ("ARCHIVED".equals(nextStatus)) {
+                if (!canArchiveProject(currentUser, project)) {
+                    throw new ForbiddenException("Archiving a project requires a Super Admin or a domain lead for its domain");
+                }
+                throw new BadRequestException("Use the remove project action to archive a project so the archive is audited");
+            }
             project.setStatus(nextStatus);
         }
         if (request.reviewComment() != null) {
@@ -275,9 +291,68 @@ public class ProjectService {
     public ProjectResponse updateTeam(Long projectId, ProjectTeamRequest request) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertNotArchived(project, "update the team of");
         assertCanManageTeam(project);
         saveTeam(project, request);
         return toResponse(project);
+    }
+
+    /**
+     * Archives a project instead of deleting it. All memberships, tasks,
+     * GitHub links, activity and verification history remain intact.
+     */
+    @Transactional
+    public ProjectResponse archiveProject(Long id) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", id));
+
+        if (!canArchiveProject(currentUser, project)) {
+            throw new ForbiddenException("Removing a project requires a Super Admin or a domain lead for its domain");
+        }
+        if (isArchived(project)) {
+            throw new BadRequestException("This project is already archived");
+        }
+
+        String previousStatus = project.getStatus();
+        project.setArchivedFromStatus(previousStatus);
+        project.setStatus("ARCHIVED");
+        project.setArchivedAt(java.time.Instant.now());
+        project.setArchivedBy(currentUser.id());
+        Project saved = projectRepository.save(project);
+
+        auditLogWriter.record(currentUser.id(), "PROJECT_ARCHIVED", "PROJECT", saved.getId(),
+                Map.of("projectName", saved.getName(), "previousStatus", previousStatus));
+        return toResponse(saved);
+    }
+
+    @Transactional
+    public ProjectResponse restoreProject(Long id) {
+        CurrentUser currentUser = currentUserService.getCurrentUser();
+        Project project = projectRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", id));
+
+        if (!canArchiveProject(currentUser, project)) {
+            throw new ForbiddenException("Restoring a project requires a Super Admin or a domain lead for its domain");
+        }
+        if (!isArchived(project)) {
+            throw new BadRequestException("This project is not archived");
+        }
+
+        String restoreStatus = project.getArchivedFromStatus();
+        if (restoreStatus == null || restoreStatus.isBlank() || "ARCHIVED".equalsIgnoreCase(restoreStatus)
+                || !VALID_STATUSES.contains(restoreStatus)) {
+            restoreStatus = "PAUSED";
+        }
+        project.setStatus(restoreStatus);
+        project.setArchivedAt(null);
+        project.setArchivedBy(null);
+        project.setArchivedFromStatus(null);
+        Project saved = projectRepository.save(project);
+
+        auditLogWriter.record(currentUser.id(), "PROJECT_RESTORED", "PROJECT", saved.getId(),
+                Map.of("projectName", saved.getName(), "restoredStatus", restoreStatus));
+        return toResponse(saved);
     }
 
     @Transactional
@@ -293,6 +368,7 @@ public class ProjectService {
         if (!canReviewProject(currentUser, project)) {
             throw new ForbiddenException("You do not have authority to review this project");
         }
+        assertNotArchived(project, "review");
 
         String decision = request.decision().trim().toUpperCase(Locale.ROOT);
         if (!VALID_REVIEW_DECISIONS.contains(decision)) {
@@ -323,6 +399,7 @@ public class ProjectService {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
 
+        assertNotArchived(project, "join");
         assertProgramAlignment(currentUser.id(), project.getProgram());
 
         if (projectMemberRepository.existsByProjectIdAndUserId(projectId, currentUser.id())) {
@@ -358,6 +435,7 @@ public class ProjectService {
         if (!canManageMembership(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to manage project membership");
         }
+        assertNotArchived(project, "remove a member from");
         if (currentUser.id().equals(userId)) {
             throw new BadRequestException("Use leaveProject to leave the project");
         }
@@ -380,6 +458,7 @@ public class ProjectService {
         CurrentUser currentUser = currentUserService.getCurrentUser();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertNotArchived(project, "leave");
 
         ProjectMember membership = projectMemberRepository.findByProjectIdAndUserId(projectId, currentUser.id())
                 .orElseThrow(() -> new ResourceNotFoundException("Project membership", currentUser.id()));
@@ -507,6 +586,29 @@ public class ProjectService {
         return isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId());
     }
 
+    /**
+     * Archiving is deliberately stricter than normal project management:
+     * only a Super Admin or a DOMAIN_LEAD scoped to the project's domain may
+     * remove a project. CORE_MEMBER, project creators and team leaders cannot.
+     */
+    private boolean canArchiveProject(CurrentUser currentUser, Project project) {
+        if (currentUser.roles().contains("SUPER_ADMIN")) {
+            return true;
+        }
+        return isDomainLead(currentUser) && hasDomainAccess(currentUser.id(), project.getDomainId());
+    }
+
+    private boolean isArchived(Project project) {
+        return "ARCHIVED".equalsIgnoreCase(project.getStatus());
+    }
+
+    private void assertNotArchived(Project project, String action) {
+        if (isArchived(project)) {
+            throw new BadRequestException(
+                    "This project is archived and read-only. Restore it before attempting to " + action + ".");
+        }
+    }
+
     private boolean canVerifyContributions(CurrentUser currentUser, Project project,
                                            ProjectTeamMemberResponse teamLeader) {
         if (currentUser.roles().contains("SUPER_ADMIN")) {
@@ -552,6 +654,7 @@ public class ProjectService {
         if (!canReviewProject(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to review this project");
         }
+        assertNotArchived(project, "review");
     }
 
     /**
@@ -568,6 +671,7 @@ public class ProjectService {
         if (!canVerifyContributions(currentUser, project, leader)) {
             throw new ForbiddenException("You do not have permission to verify contributions for this project");
         }
+        assertNotArchived(project, "verify contributions for");
     }
 
     @Transactional(readOnly = true)
@@ -583,6 +687,7 @@ public class ProjectService {
         if (!canManageTeam(currentUser, project, leader)) {
             throw new ForbiddenException("You do not have permission to manage this project's team");
         }
+        assertNotArchived(project, "manage the team of");
     }
 
     @Transactional(readOnly = true)
@@ -615,6 +720,18 @@ public class ProjectService {
         if (!canManageProject(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to manage this project");
         }
+        assertNotArchived(project, "manage");
+    }
+
+    /**
+     * Rejects every mutation against an archived project. Read access stays
+     * available so history can be reviewed by authorized users.
+     */
+    @Transactional(readOnly = true)
+    public void assertProjectAcceptsMutations(Long projectId) {
+        Project project = projectRepository.findById(projectId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertNotArchived(project, "modify");
     }
 
     @Transactional(readOnly = true)
@@ -622,6 +739,7 @@ public class ProjectService {
         CurrentUser currentUser = currentUserService.getCurrentUser();
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertNotArchived(project, "contribute to");
         if (isPrivileged(currentUser) || currentUser.id().equals(project.getCreatedBy())) {
             return;
         }
@@ -641,6 +759,7 @@ public class ProjectService {
     public void assertUserProgramMatchesProject(Long projectId, Long userId) {
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId));
+        assertNotArchived(project, "modify work for");
         assertProgramAlignment(userId, project.getProgram());
     }
 
@@ -652,6 +771,7 @@ public class ProjectService {
         if (!canManageProject(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to assign tasks to this project");
         }
+        assertNotArchived(project, "assign tasks to");
         SessionScope session = jdbcTemplate.query("SELECT domain_id, program FROM sessions WHERE id = ?", rs ->
                 rs.next() ? new SessionScope(rs.getLong("domain_id"), rs.getString("program")) : null, sessionId);
         if (session == null) {
@@ -706,6 +826,7 @@ public class ProjectService {
         if (!canManageMembership(currentUser, project)) {
             throw new ForbiddenException("You do not have permission to approve project membership");
         }
+        assertNotArchived(project, "review project membership for");
         if (!userExists(userId)) {
             throw new BadRequestException("User not found: " + userId);
         }
@@ -841,13 +962,14 @@ public class ProjectService {
                 .toList();
         boolean isCreator = currentUser.id().equals(project.getCreatedBy());
         boolean isTeamLeader = teamLeader != null && currentUser.id().equals(teamLeader.userId());
+        boolean archived = isArchived(project);
         ProjectPermissions permissions = new ProjectPermissions(
-                canManageProject(currentUser, project),
-                canReviewProject(currentUser, project),
-                canVerifyContributions(currentUser, project, teamLeader),
-                canManageTeam(currentUser, project, teamLeader),
-                canContribute(currentUser, project),
-                false,
+                !archived && canManageProject(currentUser, project),
+                !archived && canReviewProject(currentUser, project),
+                !archived && canVerifyContributions(currentUser, project, teamLeader),
+                !archived && canManageTeam(currentUser, project, teamLeader),
+                !archived && canContribute(currentUser, project),
+                canArchiveProject(currentUser, project),
                 isCreator,
                 isTeamLeader);
         return ProjectResponse.from(project, members, teamLeader, teamMembers, permissions);

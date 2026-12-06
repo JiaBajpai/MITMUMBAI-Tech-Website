@@ -62,6 +62,15 @@ public class Project {
     @Column(name = "review_comment")
     private String reviewComment;
 
+    @Column(name = "archived_at")
+    private Instant archivedAt;
+
+    @Column(name = "archived_by")
+    private Long archivedBy;
+
+    @Column(name = "archived_from_status", length = 30)
+    private String archivedFromStatus;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -181,6 +190,30 @@ public class Project {
 
     public void setReviewComment(String reviewComment) {
         this.reviewComment = reviewComment;
+    }
+
+    public Instant getArchivedAt() {
+        return archivedAt;
+    }
+
+    public void setArchivedAt(Instant archivedAt) {
+        this.archivedAt = archivedAt;
+    }
+
+    public Long getArchivedBy() {
+        return archivedBy;
+    }
+
+    public void setArchivedBy(Long archivedBy) {
+        this.archivedBy = archivedBy;
+    }
+
+    public String getArchivedFromStatus() {
+        return archivedFromStatus;
+    }
+
+    public void setArchivedFromStatus(String archivedFromStatus) {
+        this.archivedFromStatus = archivedFromStatus;
     }
 
     public Instant getCreatedAt() {

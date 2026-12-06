@@ -327,6 +327,230 @@ class ProjectApiIntegrationTest {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void superAdminCanArchiveProjectAndHistoryIsPreserved() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Archive Super Admin Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+        Long adminId = findUserId("superadmin@kernel.ac.in");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        var row = jdbcTemplate.queryForMap(
+                "SELECT status, archived_at, archived_by, archived_from_status FROM projects WHERE id = ?",
+                projectId);
+        org.assertj.core.api.Assertions.assertThat(row.get("status")).isEqualTo("ARCHIVED");
+        org.assertj.core.api.Assertions.assertThat(row.get("archived_at")).isNotNull();
+        org.assertj.core.api.Assertions.assertThat(((Number) row.get("archived_by")).longValue()).isEqualTo(adminId);
+        org.assertj.core.api.Assertions.assertThat(row.get("archived_from_status")).isEqualTo("PROPOSED");
+
+        Integer membershipCount = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM project_members WHERE project_id = ?", Integer.class, projectId);
+        org.assertj.core.api.Assertions.assertThat(membershipCount).isPositive();
+
+        Integer audits = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM audit_logs WHERE action = 'PROJECT_ARCHIVED' AND resource = 'PROJECT' AND resource_id = ?",
+                Integer.class, projectId);
+        org.assertj.core.api.Assertions.assertThat(audits).isEqualTo(1);
+    }
+
+    @Test
+    void projectCreatorCannotArchiveOwnProject() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Creator Cannot Archive Project", findDomainId("Backend"), ownerToken);
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isForbidden());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("PROPOSED");
+    }
+
+    @Test
+    void coreMemberCannotArchiveProject() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Core Cannot Archive Project", findDomainId("Backend"), ownerToken);
+        String coreToken = login("core@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + coreToken))
+                .andExpect(status().isForbidden());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("PROPOSED");
+    }
+
+    @Test
+    void domainLeadCanArchiveProjectInAssignedDomain() throws Exception {
+        Long projectId = createProjectForTest("Domain Lead Archive Project", findDomainId("Backend"),
+                login("student@kernel.ac.in", "Kernel@123"));
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + leadToken))
+                .andExpect(status().isNoContent());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("ARCHIVED");
+    }
+
+    @Test
+    void domainLeadCannotArchiveProjectOutsideAssignedDomain() throws Exception {
+        Long projectId = createProjectForTest("Outside Domain Archive Project", findDomainId("Frontend"),
+                login("student@kernel.ac.in", "Kernel@123"));
+        String leadToken = login("lead.backend@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + leadToken))
+                .andExpect(status().isForbidden());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("PROPOSED");
+    }
+
+    @Test
+    void archivedProjectIsHiddenFromDefaultListingAndVisibleWithStatusFilter() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Hidden Archived Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        String defaultListing = mockMvc.perform(get("/api/v1/projects")
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        org.assertj.core.api.Assertions.assertThat(defaultListing).doesNotContain("Hidden Archived Project");
+
+        String archivedListing = mockMvc.perform(get("/api/v1/projects").param("status", "ARCHIVED")
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        org.assertj.core.api.Assertions.assertThat(archivedListing).contains("Hidden Archived Project");
+    }
+
+    @Test
+    void archivedProjectRejectsFurtherMutations() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Read Only Archived Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(patch("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Should Not Change\"}"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v1/projects/{id}/join", projectId)
+                        .header("Authorization", "Bearer " + login("faculty@kernel.ac.in", "Kernel@123")))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(post("/api/v1/projects/{id}/review", projectId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"APPROVE\"}"))
+                .andExpect(status().isBadRequest());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT name FROM projects WHERE id = ?", String.class, projectId))
+                .isEqualTo("Read Only Archived Project");
+    }
+
+    @Test
+    void archivedProjectCanBeRestoredByAuthorizedAdminAndReportsReadOnlyPermissions() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Restore Archived Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.permissions.canArchive").value(true))
+                .andExpect(jsonPath("$.data.permissions.canManage").value(false));
+
+        mockMvc.perform(post("/api/v1/projects/{id}/restore", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PROPOSED"));
+
+        var archivedRow = jdbcTemplate.queryForMap(
+                "SELECT archived_at, archived_by, archived_from_status FROM projects WHERE id = ?", projectId);
+        org.assertj.core.api.Assertions.assertThat(archivedRow.get("archived_at")).isNull();
+        org.assertj.core.api.Assertions.assertThat(archivedRow.get("archived_by")).isNull();
+        org.assertj.core.api.Assertions.assertThat(archivedRow.get("archived_from_status")).isNull();
+
+        Integer restores = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM audit_logs WHERE action = 'PROJECT_RESTORED' AND resource = 'PROJECT' AND resource_id = ?",
+                Integer.class, projectId);
+        org.assertj.core.api.Assertions.assertThat(restores).isEqualTo(1);
+    }
+
+    @Test
+    void archivedProjectRestoreRequiresArchiveAuthority() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Unauthorized Restore Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(delete("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/v1/projects/{id}/restore", projectId)
+                        .header("Authorization", "Bearer " + ownerToken))
+                .andExpect(status().isForbidden());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("ARCHIVED");
+    }
+
+    @Test
+    void patchStatusCannotArchiveWithoutArchiveAuthority() throws Exception {
+        String ownerToken = login("student@kernel.ac.in", "Kernel@123");
+        Long projectId = createProjectForTest("Patch Archive Bypass Project", findDomainId("Backend"), ownerToken);
+        String adminToken = login("superadmin@kernel.ac.in", "Kernel@123");
+
+        mockMvc.perform(post("/api/v1/projects/{id}/review", projectId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"decision\":\"APPROVE\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
+        mockMvc.perform(patch("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + ownerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ARCHIVED\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + login("core@kernel.ac.in", "Kernel@123"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ARCHIVED\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(patch("/api/v1/projects/{id}", projectId)
+                        .header("Authorization", "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"status\":\"ARCHIVED\"}"))
+                .andExpect(status().isBadRequest());
+
+        org.assertj.core.api.Assertions.assertThat(jdbcTemplate.queryForObject(
+                "SELECT status FROM projects WHERE id = ?", String.class, projectId)).isEqualTo("ACTIVE");
+    }
+
     private String login(String email, String password) throws Exception {
         String body = "{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}";
 
