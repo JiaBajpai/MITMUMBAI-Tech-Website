@@ -7,6 +7,7 @@ import com.mittechkernel.backend.modules.admin.dto.UpdateAccountRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateRolesRequest;
 import com.mittechkernel.backend.modules.admin.dto.UpdateStudentDomainsRequest;
 import com.mittechkernel.backend.modules.admin.service.AccountAdministrationService;
+import com.mittechkernel.backend.modules.admin.service.AccountDeletionService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -30,8 +31,13 @@ import java.util.List;
 @PreAuthorize("hasAnyRole('SUPER_ADMIN', 'CORE_MEMBER')")
 public class AccountAdministrationController {
     private final AccountAdministrationService service;
+    private final AccountDeletionService deletionService;
 
-    public AccountAdministrationController(AccountAdministrationService service) { this.service = service; }
+    public AccountAdministrationController(AccountAdministrationService service,
+                                           AccountDeletionService deletionService) {
+        this.service = service;
+        this.deletionService = deletionService;
+    }
 
     @GetMapping
     public ResponseEntity<ApiResponse<List<AccountResponse>>> list(@RequestParam(required = false) String q, HttpServletRequest request) {
@@ -72,5 +78,17 @@ public class AccountAdministrationController {
     public ResponseEntity<ApiResponse<Void>> issuePasswordReset(@PathVariable long userId, HttpServletRequest request) {
         service.issuePasswordReset(userId);
         return ResponseEntity.ok(ApiResponse.success(null, request));
+    }
+
+    /**
+     * Deletes an account by anonymizing and disabling it. The service is the
+     * authority boundary; the annotation additionally rejects every non-Super
+     * Admin before the request body is processed.
+     */
+    @DeleteMapping("/{userId}")
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
+    public ResponseEntity<Void> delete(@PathVariable long userId) {
+        deletionService.delete(userId);
+        return ResponseEntity.noContent().build();
     }
 }

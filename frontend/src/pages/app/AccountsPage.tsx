@@ -62,7 +62,7 @@ export default function AccountsPage() {
       <div className="app-toolbar"><label className="app-field app-search-field"><span>Search accounts</span><input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Name, email, or system ID" /></label></div>
       {accounts.loading && <LoadingState label="Loading accounts" />}
       {accounts.error && <ErrorState error={accounts.error} onRetry={accounts.reload} />}
-      {accounts.data && (accounts.data.length ? <div className="app-grid-2">{accounts.data.map((account) => <AccountCard key={account.id} account={account} domains={domains.data || []} isSuperAdmin={isSuperAdmin} busy={busy} onAction={runAction} />)}</div> : <EmptyState title="No accounts found">No accounts match this search.</EmptyState>)}
+      {accounts.data && (accounts.data.length ? <div className="app-grid-2">{accounts.data.map((account) => <AccountCard key={account.id} account={account} domains={domains.data || []} isSuperAdmin={isSuperAdmin} busy={busy} onAction={runAction} onDeleted={(deleted) => { setNotice({ text: `${deleted.name} (${deleted.email}) was deleted. Access was revoked and historical records were retained.` }); accounts.reload() }} />)}</div> : <EmptyState title="No accounts found">No accounts match this search.</EmptyState>)}
     </section>
   </div>
 }
@@ -235,7 +235,7 @@ function serverFieldErrors(cause: unknown): AccountFormErrors {
   return errors
 }
 
-export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<boolean> }) {
+export function AccountCard({ account, domains, isSuperAdmin, busy, onAction, onDeleted }: { account: AdminAccount; domains: Domain[]; isSuperAdmin: boolean; busy: boolean; onAction: (action: () => Promise<unknown>, message: string) => Promise<boolean>; onDeleted?: (account: AdminAccount) => void }) {
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(account.name)
   const [email, setEmail] = useState(account.email)
@@ -244,6 +244,10 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
   const [domainId, setDomainId] = useState('')
   const [studentDomainIds, setStudentDomainIds] = useState(account.studentDomainIds)
   const [error, setError] = useState<string | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteConfirmation, setDeleteConfirmation] = useState('')
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const domainNames = useMemo(() => account.domainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.domainIds, domains])
   const studentDomainNames = useMemo(() => account.studentDomainIds.map((id) => domains.find((domain) => domain.id === id)?.name || `Domain ${id}`), [account.studentDomainIds, domains])
   const studentDomainOptions = useMemo(() => domains.filter((domain) => domain.studentAssignable), [domains])
@@ -281,6 +285,22 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Student domain assignments could not be updated.') }
   }
 
+  async function confirmDelete() {
+    if (deleteConfirmation !== account.email) return
+    setDeleteBusy(true)
+    setDeleteError(null)
+    try {
+      await accountsApi.delete(account.id)
+      setDeleteOpen(false)
+      setDeleteConfirmation('')
+      onDeleted?.(account)
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : 'The account could not be deleted.')
+    } finally {
+      setDeleteBusy(false)
+    }
+  }
+
   return <article className="app-card account-card">
     <div className="account-card-heading"><div><p className="app-eyebrow">SYSTEM ACCOUNT ID {account.id}</p><h2>{account.name}</h2></div><StatusBadge value={account.active ? 'ACTIVE' : 'INACTIVE'} /></div>
     <p className="account-email">{account.email}</p>
@@ -305,6 +325,24 @@ export function AccountCard({ account, domains, isSuperAdmin, busy, onAction }: 
       <AppButton variant="secondary" onClick={() => setEditing((value) => !value)}>{editing ? 'Close editor' : 'Edit details'}</AppButton>
       {(isSuperAdmin || isStudentOnly) && <AppButton variant="secondary" disabled={busy} onClick={() => { if (window.confirm(`Send a password ${account.passwordSetupRequired ? 'setup' : 'reset'} link to ${account.email}?`)) void onAction(() => accountsApi.issuePasswordReset(account.id), 'A password link was sent to the account email.') }}>Email password link</AppButton>}
       {(isSuperAdmin || isStudentOnly) && <AppButton variant="secondary" disabled={busy} onClick={() => { const action = account.active ? 'deactivate' : 'activate'; if (window.confirm(`${action[0].toUpperCase()}${action.slice(1)} ${account.name}'s account?`)) void onAction(() => accountsApi.update(account.id, { active: !account.active }), `Account ${action}d.`) }}>{account.active ? 'Deactivate' : 'Activate'}</AppButton>}
+      {isSuperAdmin && (account.deletionProtected
+        ? <p className="account-deletion-protected">{account.deletionProtectedReason || 'This account is protected from deletion.'}</p>
+        : <button className="app-button app-danger-button" type="button" disabled={busy} onClick={() => { setDeleteConfirmation(''); setDeleteError(null); setDeleteOpen(true) }}>Delete account</button>)}
     </div>
+
+    {deleteOpen && <div className="app-dialog-backdrop">
+      <div className="app-dialog" role="dialog" aria-modal="true" aria-labelledby={`delete-account-title-${account.id}`}>
+        <h2 id={`delete-account-title-${account.id}`}>Delete account</h2>
+        <p>Deleting <strong>{account.name}</strong> ({account.email}) immediately revokes access, invalidates all sessions, disconnects GitHub, and clears personal profile details. The member will no longer be able to sign in.</p>
+        <p>Projects, tasks, attendance, GitHub contribution history, verification decisions and audit records are retained so institutional history stays intact.</p>
+        <label className="app-field"><span>Kernel ID</span><input value={deleteConfirmation} onChange={(event) => setDeleteConfirmation(event.target.value)} placeholder={account.email} autoFocus /></label>
+        <small>Type the exact Kernel ID <strong>{account.email}</strong> to enable deletion.</small>
+        {deleteError && <p className="app-notice error" role="alert">{deleteError}</p>}
+        <div className="app-dialog-actions">
+          <button className="app-button secondary" type="button" disabled={deleteBusy} onClick={() => { setDeleteOpen(false); setDeleteConfirmation(''); setDeleteError(null) }}>Cancel</button>
+          <button className="app-button app-danger-button" type="button" disabled={deleteBusy || deleteConfirmation !== account.email} onClick={() => void confirmDelete()}>{deleteBusy ? 'Deleting…' : 'Delete account'}</button>
+        </div>
+      </div>
+    </div>}
   </article>
 }

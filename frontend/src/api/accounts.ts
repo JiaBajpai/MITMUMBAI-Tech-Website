@@ -10,4 +10,5 @@ export const accountsApi = {
   removeDomain: (id: number, domainId: number) => apiClient<AdminAccount>(`/admin/users/${id}/domains/${domainId}`, { method: 'DELETE' }),
   setStudentDomains: (id: number, domainIds: number[]) => apiClient<AdminAccount>(`/admin/users/${id}/student-domains`, { method: 'PUT', body: jsonBody({ domainIds }) }),
   issuePasswordReset: (id: number) => apiClient<void>(`/admin/users/${id}/password-reset`, { method: 'POST' }),
+  delete: (id: number) => apiClient<void>(`/admin/users/${id}`, { method: 'DELETE' }),
 }

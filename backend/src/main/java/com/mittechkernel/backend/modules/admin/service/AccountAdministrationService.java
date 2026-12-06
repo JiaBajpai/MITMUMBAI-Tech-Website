@@ -35,7 +35,7 @@ import java.util.stream.Collectors;
 
 @Service
 public class AccountAdministrationService {
-    private static final long ACTIVE_SUPER_ADMIN_LOCK_KEY = 734921842L;
+    static final long ACTIVE_SUPER_ADMIN_LOCK_KEY = 734921842L;
     private static final Set<String> VALID_ROLES = Set.of("SUPER_ADMIN", "CORE_MEMBER", "DOMAIN_LEAD", "STUDENT");
     private final JdbcTemplate jdbc;
     private final CurrentUserService currentUserService;
@@ -59,12 +59,15 @@ public class AccountAdministrationService {
     @Transactional(readOnly = true)
     public List<AccountResponse> list(String search) {
         CurrentUser actor = currentUserService.getCurrentUser();
-        List<AccountResponse> accounts = jdbc.query("SELECT id, email, name, program, active FROM users ORDER BY name, id",
+        List<AccountResponse> accounts = jdbc.query(
+                "SELECT id, email, name, program, active FROM users WHERE deleted_at IS NULL ORDER BY name, id",
                 (rs, row) -> account(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getString("program"), rs.getBoolean("active")));
         String normalized = search == null ? "" : search.trim().toLowerCase(Locale.ROOT);
+        int activeSuperAdmins = activeSuperAdminCount();
         return accounts.stream()
                 .filter(account -> isSuperAdmin(actor) || (account.roles().equals(List.of("STUDENT"))))
                 .filter(account -> normalized.isEmpty() || (account.name() + " " + account.email() + " " + account.id()).toLowerCase(Locale.ROOT).contains(normalized))
+                .map(account -> withDeletionProtection(account, actor, activeSuperAdmins))
                 .toList();
     }
 
@@ -252,11 +255,12 @@ public class AccountAdministrationService {
     private AccountResponse getAccount(long userId, CurrentUser actor) {
         AccountResponse account = accountById(userId);
         if (!isSuperAdmin(actor) && !account.roles().equals(List.of("STUDENT"))) throw new ForbiddenException("Core Members may manage student accounts only");
-        return account;
+        return withDeletionProtection(account, actor, activeSuperAdminCount());
     }
 
     private AccountResponse accountById(long id) {
-        List<AccountResponse> results = jdbc.query("SELECT id, email, name, program, active, password_setup_required FROM users WHERE id = ?",
+        List<AccountResponse> results = jdbc.query(
+                "SELECT id, email, name, program, active, password_setup_required FROM users WHERE id = ? AND deleted_at IS NULL",
                 (rs, row) -> account(rs.getLong("id"), rs.getString("email"), rs.getString("name"), rs.getString("program"), rs.getBoolean("active"), rs.getBoolean("password_setup_required")), id);
         if (results.isEmpty()) throw new ResourceNotFoundException("User", id);
         return results.getFirst();
@@ -273,7 +277,39 @@ public class AccountAdministrationService {
         List<Long> studentDomainIds = roles.contains("STUDENT")
                 ? jdbc.queryForList("SELECT dm.domain_id FROM domain_members dm JOIN domains d ON d.id = dm.domain_id WHERE dm.user_id = ? AND d.student_assignable = TRUE ORDER BY dm.domain_id", Long.class, id)
                 : List.of();
-        return new AccountResponse(id, email, name, program, active, roles, domainIds, studentDomainIds, setupRequired);
+        return new AccountResponse(id, email, name, program, active, roles, domainIds, studentDomainIds,
+                setupRequired, false, null);
+    }
+
+    /**
+     * Adds the server-computed deletion capability for the current actor. The
+     * frontend uses this to explain why an account cannot be removed; the
+     * deletion service re-checks the same rules under a database lock.
+     */
+    private AccountResponse withDeletionProtection(AccountResponse account, CurrentUser actor, int activeSuperAdmins) {
+        if (!isSuperAdmin(actor)) {
+            return new AccountResponse(account.id(), account.email(), account.name(), account.program(), account.active(),
+                    account.roles(), account.domainIds(), account.studentDomainIds(), account.passwordSetupRequired(),
+                    false, null);
+        }
+        boolean isSelf = account.id() == actor.id();
+        boolean isLastActiveSuperAdmin = account.active() && account.roles().contains("SUPER_ADMIN") && activeSuperAdmins <= 1;
+        boolean deletionProtected = isSelf || isLastActiveSuperAdmin;
+        String reason = isSelf
+                ? "You cannot delete the account you are signed in with."
+                : isLastActiveSuperAdmin ? "The last active Super Admin cannot be deleted." : null;
+        return new AccountResponse(account.id(), account.email(), account.name(), account.program(), account.active(),
+                account.roles(), account.domainIds(), account.studentDomainIds(), account.passwordSetupRequired(),
+                deletionProtected, reason);
+    }
+
+    private int activeSuperAdminCount() {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM users u
+                JOIN user_roles r ON r.user_id = u.id
+                WHERE u.active = TRUE AND u.deleted_at IS NULL AND r.role = 'SUPER_ADMIN'
+                """, Integer.class);
+        return count == null ? 0 : count;
     }
 
     private void assignDomainRow(long userId, long domainId, long actorId) {

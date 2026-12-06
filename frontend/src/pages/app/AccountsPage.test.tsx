@@ -285,6 +285,8 @@ describe('AccountCard student domains', () => {
       domainIds: [],
       studentDomainIds: [2],
       passwordSetupRequired: false,
+      deletionProtected: false,
+      deletionProtectedReason: null,
       ...overrides,
     }
   }

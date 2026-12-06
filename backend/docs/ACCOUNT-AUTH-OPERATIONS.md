@@ -10,10 +10,24 @@ The authenticated API is rooted at `/api/v1/admin/users`:
 - `PUT /api/v1/admin/users/{id}/roles` changes roles; `SUPER_ADMIN` only.
 - `PUT` and `DELETE /api/v1/admin/users/{id}/domains/{domainId}` assign or remove a domain lead; `SUPER_ADMIN` only.
 - `POST /api/v1/admin/users/{id}/password-reset` requests a reset email. Core Members can request this for students only.
+- `DELETE /api/v1/admin/users/{id}` deletes an account; `SUPER_ADMIN` only. It returns `204`, rejects self-deletion and the last active Super Admin, and treats repeated deletion of an already-deleted account as a no-op `204`.
 
 Setup and reset use `POST /api/v1/auth/password/setup` with `{ "token": "...", "password": "..." }`. The token is random, single-use, expires, and is stored only as a hash. Passwords are BCrypt encoded. Tokens are sent only through the configured mail transport. Administrative actions are written to `audit_logs` without credential or token values. The last active Super Admin cannot be deactivated or removed.
 
 If SMTP is not configured, account creation and reset return `503` and do not expose a link or persist a partial account/reset request.
+
+## Account deletion
+
+Deletion is a soft delete with anonymization, not a physical row delete. Historical rows in projects, tasks, attendance, GitHub contributions, verification decisions and audit logs reference `users` through restrictive foreign keys, so the account is retained as an internal system id while becoming unusable.
+
+In one transaction, the service requires a `SUPER_ADMIN` principal, rejects self-deletion, takes the shared transaction-scoped advisory lock plus `SELECT ... FOR UPDATE`, and refuses to remove the last active Super Admin. It then:
+
+- sets `active = FALSE` and `deleted_at`, records `deleted_by`, and increments `auth_version`;
+- replaces the email with `deleted+<id>@deleted.kernel.invalid`, the name with `Deleted account #<id>`, and the password hash with an unknowable BCrypt value;
+- deletes roles, domain lead/student-domain assignments, refresh tokens, password setup tokens, notifications, the profile, and GitHub identities/encrypted credentials;
+- appends a `USER_ACCOUNT_DELETED` audit event containing counts and flags, never credentials or tokens.
+
+Projects, tasks, task completions, attendance, GitHub contribution history, verification decisions, skills, XP events and audit rows are retained against the original id. Because the account is inactive, it disappears from account administration and leaderboards. Existing access tokens fail the active-account and `auth_version` checks, refresh tokens are gone, and the anonymized email cannot authenticate. Repeated deletion returns `204` without a second audit event; an unknown id returns `404`; self-deletion and last-admin protection return `400`. Migration `V24__account_deletion.sql` adds `deleted_at`, `deleted_by`, the inactive check constraint and a partial index without altering existing foreign keys.
 
 ## Environment configuration
 
